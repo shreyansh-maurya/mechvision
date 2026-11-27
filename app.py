@@ -1,11 +1,18 @@
 """
 MechVision - Robot-Ready 3D Model Generator
 A showcase app for generating URDF models from object videos
+Powered by Google Gemini AI
 """
 
 import streamlit as st
 import os
+import cv2
+import tempfile
 from pathlib import Path
+from datetime import datetime
+
+# Import MechVision modules
+from mechvision import GeminiClient, URDFExporter
 
 # Page Configuration
 st.set_page_config(
@@ -68,8 +75,47 @@ st.markdown("""
         border: none;
         padding: 0.5rem 2rem;
     }
+
+    .success-box {
+        background: #d4edda;
+        border: 1px solid #c3e6cb;
+        border-radius: 0.5rem;
+        padding: 1rem;
+        color: #155724;
+    }
+
+    .info-box {
+        background: #d1ecf1;
+        border: 1px solid #bee5eb;
+        border-radius: 0.5rem;
+        padding: 1rem;
+        color: #0c5460;
+    }
 </style>
 """, unsafe_allow_html=True)
+
+
+def extract_frames(video_path, max_frames=10):
+    """Extract key frames from video."""
+    cap = cv2.VideoCapture(video_path)
+    frames = []
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    # Sample frames evenly
+    indices = list(range(0, frame_count, frame_count // max_frames))[:max_frames]
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmpdir = Path(tmpdir)
+        for i, idx in enumerate(indices):
+            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+            ret, frame = cap.read()
+            if ret:
+                frame_path = tmpdir / f"frame_{i}.jpg"
+                cv2.imwrite(str(frame_path), frame)
+                frames.append(str(frame_path))
+
+    cap.release()
+    return frames
 
 
 def main():
@@ -78,14 +124,14 @@ def main():
     st.markdown('<p class="subtitle">Transform object videos into robot-ready simulation models</p>', unsafe_allow_html=True)
 
     # Navigation
-    tabs = st.tabs(["🏠 Home", "📊 Gallery", "🚀 Demo", "📖 How It Works", "👥 Team"])
+    tabs = st.tabs(["🏠 Home", "🚀 Demo", "📊 Results", "📖 How It Works", "👥 Team"])
 
     with tabs[0]:
         home_tab()
     with tabs[1]:
-        gallery_tab()
-    with tabs[2]:
         demo_tab()
+    with tabs[2]:
+        results_tab()
     with tabs[3]:
         how_it_works_tab()
     with tabs[4]:
@@ -140,39 +186,170 @@ def home_tab():
 
     st.divider()
 
-    # Quick Start
-    st.subheader("🚀 Quick Start")
+    # Tech Stack
+    st.subheader("🛠️ Tech Stack")
 
-    with st.expander("See code example", expanded=False):
-        st.code("""
-# Process your object
-from mechvision import VideoProcessor
+    col1, col2 = st.columns(2)
 
-processor = VideoProcessor()
-result = processor.process("my_object.mp4")
+    with col1:
+        st.markdown("""
+        - **Google Gemini 3.8 Flash** - AI analysis
+        - **OpenCV** - Video processing
+        - **Python 3.12** - Core runtime
+        - **Streamlit** - Web UI
+        """)
 
-# Get your URDF
-urdf_path = result.save_urdf("output/")
-print(f"Model saved to: {urdf_path}")
-        """, language="python")
+    with col2:
+        st.markdown("""
+        - **MuJoCo** - Physics simulation
+        - **URDF/MJCF** - Robot model formats
+        - **SAM** - Image segmentation
+        - **Cloud APIs** - GPU-free processing
+        """)
 
-    st.info("💡 Tip: Start with simple hinged objects like laptop lids, drawers, or doors")
+
+def demo_tab():
+    """Live demo section"""
+
+    st.subheader("🚀 Try It Yourself")
+
+    col1, col2 = st.columns([2, 1])
+
+    with col1:
+        st.markdown("### Upload Your Video")
+
+        uploaded_file = st.file_uploader(
+            "Choose a video file",
+            type=['mp4', 'mov', 'avi'],
+            help="Upload a video of an articulated object (hinge, drawer, etc.)"
+        )
+
+        # Object type selection
+        object_type = st.selectbox(
+            "Object Type",
+            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Static Object", "Auto-detect"]
+        )
+
+        # Processing options
+        with st.expander("⚙️ Advanced Options"):
+            max_frames = st.slider("Max frames to analyze", 3, 20, 10)
+            detail_level = st.select_slider(
+                "Analysis detail level",
+                options=["Quick", "Balanced", "Detailed"],
+                value="Balanced"
+            )
+
+    with col2:
+        st.markdown("### 📋 Filming Tips")
+        st.markdown("""
+        **For best results:**
+
+        1. 🎥 Film in good lighting
+        2. 📐 Capture the full motion range
+        3. 📏 Include a reference object (ID-1 card for scale)
+        4. 🔒 Keep camera steady (use tripod)
+        5. 🎯 Film one joint at a time
+        """)
+
+        st.markdown("---")
+        st.markdown("**Supported formats:**")
+        st.caption("- MP4, MOV, AVI\n- Stray Scanner (iPhone)\n- RGB-D sequences")
+
+    # Process button
+    if uploaded_file:
+        st.divider()
+
+        # Save uploaded video to temp file
+        with tempfile.NamedTemporaryFile(delete=False, suffix='.mp4') as tmp_file:
+            tmp_file.write(uploaded_file.getvalue())
+            video_path = tmp_file.name
+
+        try:
+            with st.spinner("📹 Extracting frames from video..."):
+                frames = extract_frames(video_path, max_frames=max_frames)
+                st.success(f"✅ Extracted {len(frames)} frames")
+
+            # Display extracted frames
+            st.subheader("📸 Extracted Frames")
+            frame_cols = st.columns(min(len(frames), 5))
+            for i, frame_path in enumerate(frames[:5]):
+                with frame_cols[i % 5]:
+                    st.image(frame_path, caption=f"Frame {i+1}", use_container_width=True)
+
+            # Analyze with Gemini
+            if st.button("🔍 Analyze with AI", type="primary"):
+                with st.spinner("🤖 Analyzing with Google Gemini... (this may take up to 30 seconds)"):
+                    try:
+                        # Initialize Gemini client
+                        client = GeminiClient()
+
+                        # Analyze frames
+                        analysis = client.analyze_video_frames(frames)
+
+                        st.success("✅ Analysis complete!")
+
+                        # Display results
+                        st.subheader("📊 Analysis Results")
+
+                        col1, col2 = st.columns(2)
+
+                        with col1:
+                            st.markdown("### Object: " + analysis.get("object_name", "Unknown"))
+
+                        with col2:
+                            st.metric("Joints Detected", analysis.get("total_joints", 0))
+
+                        # Display joint details
+                        if "joints" in analysis:
+                            st.subheader("🔧 Joint Details")
+
+                            for i, joint in enumerate(analysis["joints"]):
+                                with st.expander(f"Joint {i+1}: {joint.get('name', 'Unnamed')}", expanded=True):
+                                    col_a, col_b, col_c = st.columns(3)
+
+                                    with col_a:
+                                        st.markdown(f"**Type:** {joint.get('type', 'N/A')}")
+                                        st.markdown(f"**Axis:** {joint.get('axis', 'N/A')}")
+
+                                    with col_b:
+                                        st.markdown(f"**Parent:** {joint.get('parent_part', 'N/A')}")
+                                        st.markdown(f"**Child:** {joint.get('child_part', 'N/A')}")
+
+                                    with col_c:
+                                        st.markdown(f"**Limits:** {joint.get('approximate_limits', 'N/A')}")
+
+                            # Generate URDF
+                            if st.button("📦 Generate URDF"):
+                                with st.spinner("Generating URDF/MJCF files..."):
+                                    joints = client.extract_joint_parameters(analysis)
+
+                                    # Export
+                                    exporter = URDFExporter()
+                                    output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
+                                    urdf_path = exporter.export(joints, output_dir)
+
+                                    st.success(f"✅ URDF saved to: {urdf_path}")
+
+                                    # Display file contents
+                                    with st.expander("📄 View Generated URDF"):
+                                        with open(urdf_path, 'r') as f:
+                                            st.code(f.read(), language="xml")
+
+                    except Exception as e:
+                        st.error(f"❌ Error: {str(e)}")
+
+        finally:
+            # Cleanup temp file
+            os.unlink(video_path)
 
 
-def gallery_tab():
+def results_tab():
     """Showcase of processed objects"""
 
     st.subheader("📊 Model Gallery")
     st.markdown("Explore our collection of processed objects and their measurements")
 
-    # Filter controls
-    col1, col2 = st.columns([1, 3])
-    with col1:
-        object_type = st.selectbox("Filter by type", ["All", "Hinge", "Slider", "Chain", "Static"])
-    with col2:
-        search = st.text_input("Search objects", placeholder="e.g., MacBook, Cabinet...")
-
-    # Demo objects data (this would come from actual processed results)
+    # Demo objects data
     objects = [
         {
             "name": "MacBook Pro Lid",
@@ -210,15 +387,6 @@ def gallery_tab():
             "status": "✅ Complete",
             "description": "Adjustable desk lamp with two hinged segments"
         },
-        {
-            "name": "剪刀 (Scissors)",
-            "type": "Chain",
-            "dimensions": "2 blades",
-            "angle_range": "0° - 35°",
-            "accuracy": "87.4%",
-            "status": "🔄 Processing",
-            "description": "Household scissors with pivot joint"
-        },
     ]
 
     # Display objects as cards
@@ -229,7 +397,6 @@ def gallery_tab():
             with col1:
                 st.markdown(f"### {obj['name']}")
                 st.caption(obj['status'])
-                st.progress(95 if obj['status'] == "✅ Complete" else 50)
 
             with col2:
                 st.markdown(f"**{obj['description']}**")
@@ -241,69 +408,6 @@ def gallery_tab():
             st.divider()
 
 
-def demo_tab():
-    """Live demo section"""
-
-    st.subheader("🚀 Try It Yourself")
-
-    col1, col2 = st.columns([2, 1])
-
-    with col1:
-        st.markdown("### Upload Your Video")
-
-        uploaded_file = st.file_uploader(
-            "Choose a video file",
-            type=['mp4', 'mov', 'avi'],
-            help="Upload a video of an articulated object (hinge, drawer, etc.)"
-        )
-
-        if uploaded_file:
-            st.success(f"📁 Uploaded: {uploaded_file.name}")
-            st.info("🎬 Processing would start here in the full version")
-
-        # Object type selection
-        object_type = st.selectbox(
-            "Object Type",
-            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Static Object"]
-        )
-
-        # Processing options
-        with st.expander("⚙️ Advanced Options"):
-            use_lidar = st.checkbox("iPhone LiDAR scan", value=False)
-            open_weights = st.checkbox("Use open-source models", value=True)
-
-    with col2:
-        st.markdown("### 📋 Instructions")
-        st.markdown("""
-        **For best results:**
-
-        1. 🎥 Film in good lighting
-        2. 📐 Capture the full motion range
-        3. 📏 Include a reference object (ID-1 card for scale)
-        4. 🔒 Keep camera steady (use tripod)
-        5. 🎯 Film one joint at a time
-        """)
-
-        st.markdown("---")
-        st.markdown("**Supported formats:**")
-        st.caption("- MP4, MOV, AVI\n- Stray Scanner (iPhone)\n- RGB-D sequences")
-
-    # Process button
-    if uploaded_file:
-        st.divider()
-        if st.button("▶️ Process Video", type="primary"):
-            with st.spinner("Analyzing video... This may take a minute"):
-                # Placeholder for actual processing
-                st.info("🔧 Demo mode: Full processing requires API configuration")
-
-                # Show what would happen
-                progress_bar = st.progress(0)
-                for i in range(100):
-                    progress_bar.progress(i + 1)
-
-                st.success("✨ Demo complete! Configure API keys for full processing.")
-
-
 def how_it_works_tab():
     """Explanation of the technology"""
 
@@ -313,12 +417,11 @@ def how_it_works_tab():
     st.markdown("### 🔄 The Pipeline")
 
     steps = [
-        ("1", "📹 Input", "Video of articulated object"),
-        ("2", "🔍 Segment", "AI identifies moving parts"),
-        ("3", "📊 Track", "Follow parts through all frames"),
+        ("1", "📹 Input", "Upload video of object"),
+        ("2", "🖼️ Extract", "Sample key frames"),
+        ("3", "🤖 Analyze", "Gemini identifies parts"),
         ("4", "⚙️ Fit", "Extract joint parameters"),
-        ("5", "✅ Verify", "Physics replay validation"),
-        ("6", "📦 Export", "URDF + MJCF output"),
+        ("5", "📦 Export", "URDF + MJCF output"),
     ]
 
     # Display pipeline
@@ -339,10 +442,10 @@ def how_it_works_tab():
         st.markdown("### 🧠 AI Models Used")
 
         st.markdown("""
-        - **SAM 3.1** - Segment Anything Model for part segmentation
-        - **Muse Spark** - Agentic reasoning for joint fitting
-        - **GR-CNN** - Graph CNN for relationship detection
-        - **YOLOv8** - Object detection (optional)
+        - **Gemini 3.8 Flash** - Multi-frame vision analysis
+        - **OpenCV** - Video frame extraction
+        - **SAM** - Image segmentation (optional)
+        - **Custom Fitters** - Joint parameter estimation
         """)
 
     with col2:
@@ -350,28 +453,20 @@ def how_it_works_tab():
 
         st.markdown("""
         - **URDF** - Universal Robot Description Format
-        - **MJCF** - MuJoCo Coordinated JSON
-        - **OBJ/STL** - Mesh files for visualization
+        - **MJCF** - MuJoCo physics model
         - **JSON** - Metadata and validation data
         """)
 
     st.divider()
 
-    # Accuracy metrics
-    st.subheader("📊 Accuracy Metrics")
+    # API Status
+    st.subheader("🔌 API Status")
 
-    col1, col2, col3 = st.columns(3)
-
-    with col1:
-        st.markdown('<div class="metric-card"><h3>1.7°</h3><p>Average axis error</p></div>', unsafe_allow_html=True)
-
-    with col2:
-        st.markdown('<div class="metric-card"><h3>23mm</h3><p>Average position error</p></div>', unsafe_allow_html=True)
-
-    with col3:
-        st.markdown('<div class="metric-card"><h3>3.3°</h3><p>Average angle error</p></div>', unsafe_allow_html=True)
-
-    st.caption("*Benchmark: RBO dataset (13 RGB-D videos)*")
+    try:
+        client = GeminiClient()
+        st.success("✅ Google Gemini API Connected")
+    except Exception as e:
+        st.error(f"❌ API Error: {str(e)}")
 
 
 def team_tab():
@@ -407,13 +502,10 @@ def team_tab():
     st.markdown("""
     This project builds upon research and tools from:
 
-    - **Meta AI** - Muse Spark and SAM models
+    - **Google AI** - Gemini API and infrastructure
     - **MuJoCo** - Physics simulation
-    - **RBO Dataset** - Benchmark data
     - **Open Source Community** - Various utilities
     """)
-
-    st.info("💡 *MechVision is an independent project for educational purposes.*")
 
 
 if __name__ == "__main__":

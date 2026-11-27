@@ -11,6 +11,7 @@ from .segment import Segmentor
 from .tracker import PartTracker
 from .fitter import JointFitter
 from .exporter import URDFExporter
+from .gemini_client import GeminiClient
 
 __all__ = [
     "VideoProcessor",
@@ -18,4 +19,5 @@ __all__ = [
     "PartTracker",
     "JointFitter",
     "URDFExporter",
+    "GeminiClient",
 ]
