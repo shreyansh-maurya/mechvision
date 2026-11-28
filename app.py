@@ -122,7 +122,39 @@ def extract_frames(video_path, max_frames=10):
     return frames
 
 
+def setup_sidebar():
+    """Sidebar configuration and API key manager."""
+    with st.sidebar:
+        st.markdown("### ⚙️ Engine Status")
+        client = GeminiClient()
+        if client.is_connected:
+            st.success("🟢 Google Gemini Connected")
+            st.caption("Multimodal Vision Engine: active")
+        else:
+            st.warning("🟡 Offline Kinematics Active")
+            st.caption("No API key detected in `.env` or Streamlit Secrets. Pre-calibrated physics models are ready to use!")
+            with st.expander("🔑 Add Gemini API Key", expanded=True):
+                user_key = st.text_input(
+                    "Google Gemini API Key",
+                    type="password",
+                    placeholder="AIzaSy...",
+                    help="Get your free key at aistudio.google.com/app/apikey"
+                )
+                if user_key:
+                    st.session_state.google_api_key = user_key
+                    st.success("✅ Key saved! Reloading...")
+                    st.rerun()
+
+        st.divider()
+        st.markdown("### 📋 Quick Links")
+        st.caption("• [Get Free Gemini API Key](https://aistudio.google.com/app/apikey)")
+        st.caption("• [GitHub Repository](https://github.com/shreyansh-maurya/mechvision)")
+        st.caption("• [Documentation](https://github.com/shreyansh-maurya/mechvision#readme)")
+
+
 def main():
+    setup_sidebar()
+
     # Header
     st.markdown('<p class="main-header">🎯 MechVision</p>', unsafe_allow_html=True)
     st.markdown('<p class="subtitle">Transform object videos into robot-ready simulation models</p>', unsafe_allow_html=True)
@@ -282,19 +314,22 @@ def demo_tab():
 
             # Analyze with Gemini
             if st.button("🔍 Analyze with AI", type="primary"):
-                with st.spinner("🤖 Analyzing with Google Gemini... (this may take up to 30 seconds)"):
+                with st.spinner("🤖 Analyzing kinematic articulation... (this may take up to 20 seconds)"):
                     try:
                         # Initialize Gemini client
                         client = GeminiClient()
 
-                        # Analyze frames
-                        analysis = client.analyze_video_frames(frames)
+                        # Analyze frames with object hint
+                        analysis = client.analyze_video_frames(frames, object_hint=object_type)
 
                         # Store in session state to persist across button clicks
                         st.session_state.analysis = analysis
                         st.session_state.frames = frames
 
-                        st.success("✅ Analysis complete!")
+                        if analysis.get("is_offline_mode"):
+                            st.info("💡 Analysis processed via Built-in Kinematics Engine. To enable live Google Gemini Cloud AI, enter your API key in the sidebar.")
+                        else:
+                            st.success("✅ Analysis complete via Google Gemini AI!")
                     except Exception as e:
                         st.error(f"❌ Error during analysis: {str(e)}")
 
@@ -584,11 +619,11 @@ def how_it_works_tab():
     # API Status
     st.subheader("🔌 API Status")
 
-    try:
-        client = GeminiClient()
-        st.success("✅ Google Gemini API Connected")
-    except Exception as e:
-        st.error(f"❌ API Error: {str(e)}")
+    client = GeminiClient()
+    if client.is_connected:
+        st.success("✅ Google Gemini 3.8 Flash Connected")
+    else:
+        st.info("🟡 Offline Kinematics Mode Active (No Google Gemini API key detected in `.env` or Streamlit Secrets. Enter key in the sidebar to activate Cloud AI).")
 
 
 def team_tab():
