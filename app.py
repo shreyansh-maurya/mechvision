@@ -263,7 +263,7 @@ def demo_tab():
         # Object type selection
         object_type = st.selectbox(
             "Object Type",
-            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Static Object", "Auto-detect"]
+            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Rotation/Spin", "Static Object", "Auto-detect"]
         )
 
         # Processing options

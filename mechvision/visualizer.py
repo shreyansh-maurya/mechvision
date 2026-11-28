@@ -455,6 +455,7 @@ def create_3d_viewer_html(
     const isLaptop = nameLower.includes("lid") || nameLower.includes("laptop") || nameLower.includes("macbook") || nameLower.includes("display");
     const isDrawer = nameLower.includes("drawer") || nameLower.includes("cabinet") || nameLower.includes("slide");
     const isDoor = nameLower.includes("door") || nameLower.includes("microwave") || nameLower.includes("fridge");
+    const isRotating = nameLower.includes("rotation") || nameLower.includes("spin") || nameLower.includes("rotating");
 
     // Kinematic Hierarchy
     const rootGroup = new THREE.Group();
@@ -611,6 +612,42 @@ def create_3d_viewer_html(
       childGroup.add(childMesh);
       jointPivotGroup.add(childGroup);
 
+    }} else if (isRotating) {{
+      // --- Rotating Mechanism (Spinning/Rotating Object) ---
+      // Rotating disk or wheel on a central mount
+      const baseW = 0.25, baseH = 0.02, baseD = 0.25;
+      baseMesh = new THREE.Mesh(new THREE.BoxGeometry(baseW, baseH, baseD), chassisMat);
+      baseMesh.position.set(0, baseH / 2, 0);
+      baseMesh.castShadow = true;
+      rootGroup.add(baseMesh);
+
+      // Mount/hub at center
+      const hubGeom = new THREE.CylinderGeometry(0.03, 0.03, 0.04, 16);
+      const hubMesh = new THREE.Mesh(hubGeom, hingeMat);
+      hubMesh.position.set(0, baseH + 0.02, 0);
+      rootGroup.add(hubMesh);
+
+      // Rotating disk/plate
+      jointPivotGroup.position.set(0, baseH + 0.02, 0);
+      rootGroup.add(jointPivotGroup);
+
+      const diskGeom = new THREE.CylinderGeometry(0.12, 0.12, 0.015, 32);
+      childMesh = new THREE.Mesh(diskGeom, accentMat);
+      childMesh.position.set(0, 0, 0);
+      childMesh.castShadow = true;
+      childGroup.add(childMesh);
+
+      // Add some spokes for visual interest
+      for (let s = 0; s < 4; s++) {{
+        const spokeGeom = new THREE.BoxGeometry(0.002, 0.12, 0.005);
+        const spokeMesh = new THREE.Mesh(spokeGeom, chassisMat);
+        spokeMesh.rotation.z = (s * Math.PI / 2);
+        spokeMesh.position.set(0, 0, 0);
+        childGroup.add(spokeMesh);
+      }}
+
+      jointPivotGroup.add(childGroup);
+
     }} else {{
       // --- Generic Robot Articulation ---
       const bW = 0.22, bH = 0.06, bD = 0.22;
@@ -647,7 +684,7 @@ def create_3d_viewer_html(
         childGroup.position.copy(jointAxisVec).multiplyScalar(meters);
         readout.textContent = `${{val.toFixed(1)}} mm`;
       }} else {{
-        // val in degrees
+        // val in degrees (supports 0-360 for continuous rotation)
         const rad = val * Math.PI / 180.0;
         childGroup.rotation.set(0, 0, 0);
 
@@ -656,6 +693,9 @@ def create_3d_viewer_html(
           childGroup.rotateX(-rad);
         }} else if (isDoor) {{
           childGroup.rotateY(rad);
+        }} else if (isRotating) {{
+          // Continuous rotation (0-360 degrees or more)
+          childGroup.rotateOnAxis(jointAxisVec, rad);
         }} else {{
           childGroup.rotateOnAxis(jointAxisVec, rad);
         }}

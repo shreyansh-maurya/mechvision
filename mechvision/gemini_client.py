@@ -75,18 +75,18 @@ class GeminiClient:
 Identify and describe each moving part/joint.
 For each part, specify:
 1. Part name (e.g., "lid", "drawer", "door")
-2. Joint type (hinge, slider, chain, fixed)
+2. Joint type (hinge, slider, chain, fixed, rotation, spin)
 3. Approximate position (top, bottom, left, right of frame)
-4. Movement direction (horizontal, vertical, rotational)
+4. Movement direction (horizontal, vertical, rotational, spinning)
 
 Return your response as JSON with this structure:
 {
   "parts": [
     {
       "name": "part_name",
-      "joint_type": "hinge|slider|chain|fixed",
+      "joint_type": "hinge|slider|chain|fixed|rotation|spin",
       "position": "description",
-      "movement": "horizontal|vertical|rotational"
+      "movement": "horizontal|vertical|rotational|spinning"
     }
   ]
 }"""
@@ -130,7 +130,7 @@ Return as JSON:
   "joints": [
     {
       "name": "joint_name",
-      "type": "hinge|slider|chain",
+      "type": "hinge|slider|chain|rotation|spin",
       "axis": "x|y|z",
       "approximate_limits": "min to max",
       "parent_part": "parent_link_name",
@@ -239,6 +239,22 @@ Return as JSON:
                     }
                 ]
             }
+        elif "rotation" in hint or "spin" in hint:
+            return {
+                "object_name": "Rotating Mechanism",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "joints": [
+                    {
+                        "name": "rotation_joint",
+                        "type": "rotation",
+                        "axis": "z",
+                        "approximate_limits": "0 to 360 degrees",
+                        "parent_part": "base_mount",
+                        "child_part": "rotating_part"
+                    }
+                ]
+            }
         else:
             # Default: Laptop lid / Revolute mechanism
             return {
@@ -299,12 +315,13 @@ Return as JSON:
         mapping = {
             "hinge": "revolute",
             "revolute": "revolute",
-            "rotation": "revolute",
+            "rotation": "continuous",
             "slider": "prismatic",
             "prismatic": "prismatic",
             "translational": "prismatic",
             "chain": "revolute",
             "fixed": "fixed",
+            "spin": "continuous",
         }
         return mapping.get(str(joint_type).lower(), "revolute")
 
