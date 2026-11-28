@@ -3,7 +3,7 @@ MechVision - Robot-Ready 3D Model Generator
 A showcase app for generating URDF models from object videos
 Powered by Google Gemini AI
 """
-
+import numpy as np
 import streamlit as st
 try:
     from mechvision.streamlit_tab import render_simulation_tab
@@ -102,21 +102,184 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 
-def extract_frames(video_path, max_frames=10):
-    """Extract key frames from video."""
+def validate_video(video_path):
+    """
+    Validate video resolution, FPS, brightness,
+    exposure and blur before AI processing.
+    """
+
     cap = cv2.VideoCapture(video_path)
-    frames = []
+
+    if not cap.isOpened():
+        return {
+            "status": "FAIL",
+            "errors": ["Unable to open video file."],
+            "warnings": [],
+            "metrics": {}
+        }
+
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    fps = cap.get(cv2.CAP_PROP_FPS)
     frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
 
-    # Sample frames evenly
-    indices = list(range(0, frame_count, frame_count // max_frames))[:max_frames]
+    errors = []
+    warnings = []
 
-    # Create a persistent temp directory (not auto-deleted)
+    # Resolution: accept landscape or portrait 720p
+    resolution_ok = (
+        (width >= 1280 and height >= 720) or
+        (width >= 720 and height >= 1280)
+    )
+
+    if not resolution_ok:
+        errors.append(
+            f"Resolution {width}x{height} is below 720p minimum."
+        )
+
+    # Frame rate
+    if fps <= 0:
+        errors.append("Unable to determine video frame rate.")
+    elif fps < 24:
+        warnings.append(
+            f"Frame rate is {fps:.1f} FPS. "
+            "24 FPS or higher is recommended."
+        )
+
+    # Sample up to 10 frames for image-quality checks
+    brightness_values = []
+    dark_ratios = []
+    bright_ratios = []
+    blur_values = []
+
+    if frame_count > 0:
+        sample_indices = np.linspace(
+            0, frame_count - 1,
+            min(10, frame_count),
+            dtype=int
+        )
+
+        for index in sample_indices:
+            cap.set(cv2.CAP_PROP_POS_FRAMES, int(index))
+            ret, frame = cap.read()
+
+            if not ret:
+                continue
+
+            gray = cv2.cvtColor(
+                frame, cv2.COLOR_BGR2GRAY
+            )
+
+            brightness_values.append(float(np.mean(gray)))
+
+            dark_ratio = (
+                np.count_nonzero(gray < 20) / gray.size
+            )
+            bright_ratio = (
+                np.count_nonzero(gray > 245) / gray.size
+            )
+
+            dark_ratios.append(float(dark_ratio))
+            bright_ratios.append(float(bright_ratio))
+
+            blur_score = cv2.Laplacian(
+                gray, cv2.CV_64F
+            ).var()
+
+            blur_values.append(float(blur_score))
+
+    cap.release()
+
+    if not brightness_values:
+        errors.append("Could not read frames from video.")
+
+    metrics = {
+        "resolution": f"{width}x{height}",
+        "fps": round(fps, 2) if fps > 0 else 0,
+        "frame_count": frame_count,
+    }
+
+    if brightness_values:
+        avg_brightness = float(np.mean(brightness_values))
+        avg_dark = float(np.mean(dark_ratios))
+        avg_bright = float(np.mean(bright_ratios))
+        avg_blur = float(np.mean(blur_values))
+
+        metrics.update({
+            "brightness": round(avg_brightness, 1),
+            "dark_pixel_ratio": round(avg_dark * 100, 2),
+            "bright_pixel_ratio": round(avg_bright * 100, 2),
+            "blur_score": round(avg_blur, 1),
+        })
+
+        # Initial image-based lighting checks
+        if avg_brightness < 65:
+            errors.append("Video appears severely underexposed.")
+        elif avg_brightness < 80:
+            warnings.append("Video appears relatively dark.")
+
+        if avg_brightness > 190:
+            warnings.append("Video may be overexposed.")
+
+        if avg_dark > 0.05:
+            warnings.append(
+                "More than 5% of pixels are very dark."
+            )
+
+        if avg_bright > 0.05:
+            warnings.append(
+                "More than 5% of pixels are near white clipping."
+            )
+
+        # Blur threshold is a heuristic, not a universal camera standard
+        if avg_blur < 50:
+            warnings.append(
+                "Video may be blurry. Please check object edges."
+            )
+
+    if errors:
+        status = "FAIL"
+    elif warnings:
+        status = "WARNING"
+    else:
+        status = "PASS"
+
+    return {
+        "status": status,
+        "errors": errors,
+        "warnings": warnings,
+        "metrics": metrics
+    }
+
+
+def extract_frames(video_path, max_frames=10):
+    """Extract frames evenly from video."""
+
+    cap = cv2.VideoCapture(video_path)
+
+    if not cap.isOpened():
+        return []
+
+    frame_count = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+
+    if frame_count <= 0:
+        cap.release()
+        return []
+
+    indices = np.linspace(
+        0,
+        frame_count - 1,
+        min(frame_count, max_frames),
+        dtype=int
+    )
+
     tmpdir = Path(tempfile.mkdtemp(prefix="mechvision_"))
+    frames = []
 
     for i, idx in enumerate(indices):
-        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        cap.set(cv2.CAP_PROP_POS_FRAMES, int(idx))
         ret, frame = cap.read()
+
         if ret:
             frame_path = tmpdir / f"frame_{i}.jpg"
             cv2.imwrite(str(frame_path), frame)
@@ -304,10 +467,61 @@ def demo_tab():
             tmp_file.write(uploaded_file.getvalue())
             video_path = tmp_file.name
 
-        try:
-            with st.spinner("📹 Extracting frames from video..."):
-                frames = extract_frames(video_path, max_frames=max_frames)
-                st.success(f"✅ Extracted {len(frames)} frames")
+       
+try:
+    # STEP 1: Validate uploaded video
+    with st.spinner("Checking video quality..."):
+        report = validate_video(video_path)
+
+    st.subheader("Video Quality Report")
+
+    metrics = report["metrics"]
+
+    if metrics:
+        col1, col2, col3 = st.columns(3)
+
+        col1.metric("Resolution", metrics["resolution"])
+        col2.metric("Frame Rate", f'{metrics["fps"]} FPS')
+        col3.metric("Brightness", metrics.get("brightness", "N/A"))
+
+    if report["status"] == "FAIL":
+        st.error("Video rejected. Please upload a better-quality video.")
+
+        for error in report["errors"]:
+            st.write("❌", error)
+
+        st.stop()
+
+    if report["status"] == "WARNING":
+        st.warning("Some video quality issues were detected.")
+
+        for warning in report["warnings"]:
+            st.write("⚠️", warning)
+
+        proceed = st.checkbox(
+            "I understand the warnings and want to continue."
+        )
+
+        if not proceed:
+            st.info("Please improve your video or confirm to continue.")
+            st.stop()
+
+    else:
+        st.success("Video quality checks passed!")
+
+    # STEP 2: Extract frames after validation
+    with st.spinner("Extracting frames from video..."):
+        frames = extract_frames(
+            video_path,
+            max_frames=max_frames
+        )
+
+    if not frames:
+        st.error("No frames could be extracted.")
+        st.stop()
+
+    st.success(f"Extracted {len(frames)} frames")
+
 
             # Display extracted frames
             st.subheader("📸 Extracted Frames")
