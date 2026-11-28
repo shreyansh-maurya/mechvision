@@ -13,7 +13,7 @@ class JointFitter:
 
     def __init__(self, config: Optional[Dict[str, Any]] = None):
         self.config = config or {}
-        self.joint_types = ["hinge", "slider", "prismatic", "fixed"]
+        self.joint_types = ["hinge", "slider", "prismatic", "fixed", "rotation", "spin"]
 
     def fit(self, tracks: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
         """
@@ -126,6 +126,14 @@ class JointFitter:
                 "upper": float(extent) / 1000,
                 "velocity": 0.5,
                 "effort": 50.0
+            }
+        elif joint_type in ["rotation", "spin"]:
+            # Continuous rotation limits (radians) - full 360 degrees
+            return {
+                "lower": 0.0,
+                "upper": 2 * np.pi,  # 360 degrees in radians
+                "velocity": 2.0,
+                "effort": 10.0
             }
         else:
             return {"lower": 0, "upper": 0, "velocity": 0, "effort": 0}
