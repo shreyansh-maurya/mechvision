@@ -7,8 +7,10 @@ import numpy as np
 import streamlit as st
 try:
     from mechvision.streamlit_tab import render_simulation_tab
-except Exception:
+    SIM_ERROR = None
+except Exception as e:
     render_simulation_tab = None
+    SIM_ERROR = repr(e)
 import streamlit.components.v1 as components
 import os
 import cv2
@@ -887,4 +889,9 @@ if __name__ == "__main__":
     main()
 st.divider()
 if render_simulation_tab:
-    render_simulation_tab(frames=st.session_state.get("frames"), api_key=st.session_state.get("google_api_key"), hint="")
+    _a = st.session_state.get("analysis") or {}
+    render_simulation_tab(frames=st.session_state.get("frames"),
+                          api_key=st.session_state.get("google_api_key"),
+                          hint=_a.get("object_name", ""))
+else:
+    st.caption(f"Simulation module not loaded: {SIM_ERROR}")
