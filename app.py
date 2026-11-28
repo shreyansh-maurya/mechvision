@@ -5,7 +5,10 @@ Powered by Google Gemini AI
 """
 
 import streamlit as st
-from simulation.streamlit_tab import render_simulation_tab
+try:
+    from simulation.streamlit_tab import render_simulation_tab
+except Exception:
+    render_simulation_tab = None
 import streamlit.components.v1 as components
 import os
 import cv2
@@ -669,4 +672,5 @@ def team_tab():
 if __name__ == "__main__":
     main()
 st.divider()
-render_simulation_tab(frames=st.session_state.get("frames"), api_key=st.session_state.get("google_api_key"), hint="")
+if render_simulation_tab:
+    render_simulation_tab(frames=st.session_state.get("frames"), api_key=st.session_state.get("google_api_key"), hint="")
