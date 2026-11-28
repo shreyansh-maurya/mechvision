@@ -658,13 +658,13 @@ try:
                     with st.expander("📄 View MuJoCo MJCF (XML)"):
                         st.code(mjcf_text, language="xml")
 
-        finally:
-            # Cleanup temp file
-            if 'video_path' in locals():
-                try:
-                    os.unlink(video_path)
-                except:
-                    pass
+finally:
+    # Cleanup temp file
+    if 'video_path' in locals():
+        try:
+            os.unlink(video_path)
+        except:
+            pass
 
 
 def results_tab():
