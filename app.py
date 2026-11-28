@@ -470,203 +470,203 @@ def demo_tab():
             video_path = tmp_file.name
 
        
-try:
-    # STEP 1: Validate uploaded video
-    with st.spinner("Checking video quality..."):
-        report = validate_video(video_path)
-
-    st.subheader("Video Quality Report")
-
-    metrics = report["metrics"]
-
-    if metrics:
-        col1, col2, col3 = st.columns(3)
-
-        col1.metric("Resolution", metrics["resolution"])
-        col2.metric("Frame Rate", f'{metrics["fps"]} FPS')
-        col3.metric("Brightness", metrics.get("brightness", "N/A"))
-
-    if report["status"] == "FAIL":
-        st.error("Video rejected. Please upload a better-quality video.")
-
-        for error in report["errors"]:
-            st.write("❌", error)
-
-        st.stop()
-
-    if report["status"] == "WARNING":
-        st.warning("Some video quality issues were detected.")
-
-        for warning in report["warnings"]:
-            st.write("⚠️", warning)
-
-        proceed = st.checkbox(
-            "I understand the warnings and want to continue."
-        )
-
-        if not proceed:
-            st.info("Please improve your video or confirm to continue.")
-            st.stop()
-
-    else:
-        st.success("Video quality checks passed!")
-
-    # STEP 2: Extract frames after validation
-    with st.spinner("Extracting frames from video..."):
-        frames = extract_frames(
-            video_path,
-            max_frames=max_frames
-        )
-
-    if not frames:
-        st.error("No frames could be extracted.")
-        st.stop()
-
-    st.success(f"Extracted {len(frames)} frames")
-
-
-    # Display extracted frames
-    st.subheader("📸 Extracted Frames")
-    frame_cols = st.columns(min(len(frames), 5))
-    for i, frame_path in enumerate(frames[:5]):
-        with frame_cols[i % 5]:
-            st.image(frame_path, caption=f"Frame {i+1}", use_container_width=True)
-
-    # Analyze with Gemini
-    if st.button("🔍 Analyze with AI", type="primary"):
-        with st.spinner("🤖 Analyzing kinematic articulation... (this may take up to 20 seconds)"):
-            try:
-                # Initialize Gemini client
-                client = GeminiClient()
-
-                # Analyze frames with object hint
-                analysis = client.analyze_video_frames(frames, object_hint=object_type)
-
-                # Store in session state to persist across button clicks
-                st.session_state.analysis = analysis
-                st.session_state.frames = frames
-
-                if analysis.get("is_offline_mode"):
-                    st.info("💡 Analysis processed via Built-in Kinematics Engine. To enable live Google Gemini Cloud AI, enter your API key in the sidebar.")
-                else:
-                    st.success("✅ Analysis complete via Google Gemini AI!")
-            except Exception as e:
-                st.error(f"❌ Error during analysis: {str(e)}")
-
-    # Display results if we have analysis in session state
-    if "analysis" in st.session_state:
-        analysis = st.session_state.analysis
-
-        st.subheader("📊 Analysis Results")
-
-        col1, col2 = st.columns(2)
-
-        with col1:
-            st.markdown("### Object: " + analysis.get("object_name", "Unknown"))
-
-        with col2:
-            st.metric("Joints Detected", analysis.get("total_joints", 0))
-
-        # Display joint details
-        if "joints" in analysis:
-            st.subheader("🔧 Joint Details")
-
-            for i, joint in enumerate(analysis["joints"]):
-                with st.expander(f"Joint {i+1}: {joint.get('name', 'Unnamed')}", expanded=True):
-                    col_a, col_b, col_c = st.columns(3)
-
-                    with col_a:
-                        st.markdown(f"**Type:** {joint.get('type', 'N/A')}")
-                        st.markdown(f"**Axis:** {joint.get('axis', 'N/A')}")
-
-                    with col_b:
-                        st.markdown(f"**Parent:** {joint.get('parent_part', 'N/A')}")
-                        st.markdown(f"**Child:** {joint.get('child_part', 'N/A')}")
-
-                    with col_c:
-                        st.markdown(f"**Limits:** {joint.get('approximate_limits', 'N/A')}")
-
-            # Generate URDF and 3D Model button
-            if st.button("🚀 Generate 3D Model & URDF", type="primary"):
-                with st.spinner("Generating 3D Kinematic Model & URDF/MJCF files..."):
-                    try:
-                        client = GeminiClient()
-                        joints = client.extract_joint_parameters(analysis)
-
-                        # Export
-                        exporter = URDFExporter()
-                        output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
-                        urdf_path = exporter.export(joints, output_dir)
-                        mjcf_path = output_dir / "model" / "model.xml"
-
-                        st.session_state.urdf_path = str(urdf_path)
-                        st.session_state.mjcf_path = str(mjcf_path)
-                        st.session_state.joints = joints
-                        st.session_state.object_name = analysis.get("object_name", "Articulated Model")
-                        st.session_state.urdf_generated = True
-
-                        st.success("✅ 3D Model & URDF successfully generated!")
-                    except Exception as e:
-                        st.error(f"❌ Error generating 3D model: {str(e)}")
-
-            # Show 3D Model Viewer if generated
-            if st.session_state.get("urdf_generated") and "joints" in st.session_state:
-                st.divider()
-                st.markdown("### 🎮 Interactive 3D Kinematic Digital Twin")
-                st.caption("Interact with your model in 3D: Drag mouse to rotate/orbit 360°, scroll to zoom, move the joint slider, or click 'Play Motion' for an automatic articulation demonstration.")
-
-                urdf_path = Path(st.session_state.urdf_path)
-                urdf_text = ""
-                if urdf_path.exists():
-                    with open(urdf_path, "r", encoding="utf-8") as f:
-                        urdf_text = f.read()
-
-                # 3D WebGL Three.js Viewer
-                viewer_html = create_3d_viewer_html(
-                    st.session_state.joints,
-                    object_name=st.session_state.get("object_name", "Articulated Model"),
-                    urdf_xml=urdf_text
-                )
-                components.html(viewer_html, height=620)
-
-                # Action bar: Downloads & XML views
-                col_d1, col_d2 = st.columns(2)
-                with col_d1:
-                    st.download_button(
-                        "📥 Download URDF (.urdf)",
-                        data=urdf_text,
-                        file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.urdf",
-                        mime="application/xml",
-                        use_container_width=True
-                    )
-                with col_d2:
-                    mjcf_path = Path(st.session_state.get("mjcf_path", ""))
-                    mjcf_text = ""
-                    if mjcf_path.exists():
-                        with open(mjcf_path, "r", encoding="utf-8") as f:
-                            mjcf_text = f.read()
-                    st.download_button(
-                        "📥 Download MJCF (.xml)",
-                        data=mjcf_text if mjcf_text else urdf_text,
-                        file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.xml",
-                        mime="application/xml",
-                        use_container_width=True
-                    )
-
-                with st.expander("📄 View Generated URDF (XML)"):
-                    st.code(urdf_text, language="xml")
-
-                if mjcf_text:
-                    with st.expander("📄 View MuJoCo MJCF (XML)"):
-                        st.code(mjcf_text, language="xml")
-
-finally:
-    # Cleanup temp file
-    if 'video_path' in locals():
         try:
-            os.unlink(video_path)
-        except:
-            pass
+            # STEP 1: Validate uploaded video
+            with st.spinner("Checking video quality..."):
+                report = validate_video(video_path)
+        
+            st.subheader("Video Quality Report")
+        
+            metrics = report["metrics"]
+        
+            if metrics:
+                col1, col2, col3 = st.columns(3)
+        
+                col1.metric("Resolution", metrics["resolution"])
+                col2.metric("Frame Rate", f'{metrics["fps"]} FPS')
+                col3.metric("Brightness", metrics.get("brightness", "N/A"))
+        
+            if report["status"] == "FAIL":
+                st.error("Video rejected. Please upload a better-quality video.")
+        
+                for error in report["errors"]:
+                    st.write("❌", error)
+        
+                st.stop()
+        
+            if report["status"] == "WARNING":
+                st.warning("Some video quality issues were detected.")
+        
+                for warning in report["warnings"]:
+                    st.write("⚠️", warning)
+        
+                proceed = st.checkbox(
+                    "I understand the warnings and want to continue."
+                )
+        
+                if not proceed:
+                    st.info("Please improve your video or confirm to continue.")
+                    st.stop()
+        
+            else:
+                st.success("Video quality checks passed!")
+        
+            # STEP 2: Extract frames after validation
+            with st.spinner("Extracting frames from video..."):
+                frames = extract_frames(
+                    video_path,
+                    max_frames=max_frames
+                )
+        
+            if not frames:
+                st.error("No frames could be extracted.")
+                st.stop()
+        
+            st.success(f"Extracted {len(frames)} frames")
+        
+        
+            # Display extracted frames
+            st.subheader("📸 Extracted Frames")
+            frame_cols = st.columns(min(len(frames), 5))
+            for i, frame_path in enumerate(frames[:5]):
+                with frame_cols[i % 5]:
+                    st.image(frame_path, caption=f"Frame {i+1}", use_container_width=True)
+        
+            # Analyze with Gemini
+            if st.button("🔍 Analyze with AI", type="primary"):
+                with st.spinner("🤖 Analyzing kinematic articulation... (this may take up to 20 seconds)"):
+                    try:
+                        # Initialize Gemini client
+                        client = GeminiClient()
+        
+                        # Analyze frames with object hint
+                        analysis = client.analyze_video_frames(frames, object_hint=object_type)
+        
+                        # Store in session state to persist across button clicks
+                        st.session_state.analysis = analysis
+                        st.session_state.frames = frames
+        
+                        if analysis.get("is_offline_mode"):
+                            st.info("💡 Analysis processed via Built-in Kinematics Engine. To enable live Google Gemini Cloud AI, enter your API key in the sidebar.")
+                        else:
+                            st.success("✅ Analysis complete via Google Gemini AI!")
+                    except Exception as e:
+                        st.error(f"❌ Error during analysis: {str(e)}")
+        
+            # Display results if we have analysis in session state
+            if "analysis" in st.session_state:
+                analysis = st.session_state.analysis
+        
+                st.subheader("📊 Analysis Results")
+        
+                col1, col2 = st.columns(2)
+        
+                with col1:
+                    st.markdown("### Object: " + analysis.get("object_name", "Unknown"))
+        
+                with col2:
+                    st.metric("Joints Detected", analysis.get("total_joints", 0))
+        
+                # Display joint details
+                if "joints" in analysis:
+                    st.subheader("🔧 Joint Details")
+        
+                    for i, joint in enumerate(analysis["joints"]):
+                        with st.expander(f"Joint {i+1}: {joint.get('name', 'Unnamed')}", expanded=True):
+                            col_a, col_b, col_c = st.columns(3)
+        
+                            with col_a:
+                                st.markdown(f"**Type:** {joint.get('type', 'N/A')}")
+                                st.markdown(f"**Axis:** {joint.get('axis', 'N/A')}")
+        
+                            with col_b:
+                                st.markdown(f"**Parent:** {joint.get('parent_part', 'N/A')}")
+                                st.markdown(f"**Child:** {joint.get('child_part', 'N/A')}")
+        
+                            with col_c:
+                                st.markdown(f"**Limits:** {joint.get('approximate_limits', 'N/A')}")
+        
+                    # Generate URDF and 3D Model button
+                    if st.button("🚀 Generate 3D Model & URDF", type="primary"):
+                        with st.spinner("Generating 3D Kinematic Model & URDF/MJCF files..."):
+                            try:
+                                client = GeminiClient()
+                                joints = client.extract_joint_parameters(analysis)
+        
+                                # Export
+                                exporter = URDFExporter()
+                                output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
+                                urdf_path = exporter.export(joints, output_dir)
+                                mjcf_path = output_dir / "model" / "model.xml"
+        
+                                st.session_state.urdf_path = str(urdf_path)
+                                st.session_state.mjcf_path = str(mjcf_path)
+                                st.session_state.joints = joints
+                                st.session_state.object_name = analysis.get("object_name", "Articulated Model")
+                                st.session_state.urdf_generated = True
+        
+                                st.success("✅ 3D Model & URDF successfully generated!")
+                            except Exception as e:
+                                st.error(f"❌ Error generating 3D model: {str(e)}")
+        
+                    # Show 3D Model Viewer if generated
+                    if st.session_state.get("urdf_generated") and "joints" in st.session_state:
+                        st.divider()
+                        st.markdown("### 🎮 Interactive 3D Kinematic Digital Twin")
+                        st.caption("Interact with your model in 3D: Drag mouse to rotate/orbit 360°, scroll to zoom, move the joint slider, or click 'Play Motion' for an automatic articulation demonstration.")
+        
+                        urdf_path = Path(st.session_state.urdf_path)
+                        urdf_text = ""
+                        if urdf_path.exists():
+                            with open(urdf_path, "r", encoding="utf-8") as f:
+                                urdf_text = f.read()
+        
+                        # 3D WebGL Three.js Viewer
+                        viewer_html = create_3d_viewer_html(
+                            st.session_state.joints,
+                            object_name=st.session_state.get("object_name", "Articulated Model"),
+                            urdf_xml=urdf_text
+                        )
+                        components.html(viewer_html, height=620)
+        
+                        # Action bar: Downloads & XML views
+                        col_d1, col_d2 = st.columns(2)
+                        with col_d1:
+                            st.download_button(
+                                "📥 Download URDF (.urdf)",
+                                data=urdf_text,
+                                file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.urdf",
+                                mime="application/xml",
+                                use_container_width=True
+                            )
+                        with col_d2:
+                            mjcf_path = Path(st.session_state.get("mjcf_path", ""))
+                            mjcf_text = ""
+                            if mjcf_path.exists():
+                                with open(mjcf_path, "r", encoding="utf-8") as f:
+                                    mjcf_text = f.read()
+                            st.download_button(
+                                "📥 Download MJCF (.xml)",
+                                data=mjcf_text if mjcf_text else urdf_text,
+                                file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.xml",
+                                mime="application/xml",
+                                use_container_width=True
+                            )
+        
+                        with st.expander("📄 View Generated URDF (XML)"):
+                            st.code(urdf_text, language="xml")
+        
+                        if mjcf_text:
+                            with st.expander("📄 View MuJoCo MJCF (XML)"):
+                                st.code(mjcf_text, language="xml")
+        
+        finally:
+            # Cleanup temp file
+            if 'video_path' in locals():
+                try:
+                    os.unlink(video_path)
+                except:
+                    pass
 
 
 def results_tab():
