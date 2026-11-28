@@ -10,7 +10,8 @@ from typing import List, Dict, Any, Optional
 def create_3d_viewer_html(
     joints: List[Dict[str, Any]],
     object_name: str = "Articulated Model",
-    urdf_xml: str = ""
+    urdf_xml: str = "",
+    geometry: Optional[Dict[str, Any]] = None
 ) -> str:
     """
     Generate a self-contained interactive 3D WebGL / Three.js viewer HTML string.
@@ -19,6 +20,9 @@ def create_3d_viewer_html(
         joints: List of extracted joint parameters
         object_name: Name of the detected object
         urdf_xml: Raw URDF XML string (optional)
+        geometry: Per-video reconstruction from mechvision.reconstruct.analyze_frames().
+            When present, the model is built from this video's own silhouette and
+            colours instead of a category template.
 
     Returns:
         HTML string ready to render via streamlit.components.v1.html
@@ -59,6 +63,7 @@ def create_3d_viewer_html(
 
     joints_json = json.dumps(sanitized_joints)
     safe_object_name = json.dumps(object_name)
+    geometry_json = json.dumps(geometry or {})
 
     html = f"""<!DOCTYPE html>
 <html lang="en">
@@ -333,6 +338,7 @@ def create_3d_viewer_html(
   <script>
     const joints = {joints_json};
     const objectName = {safe_object_name};
+    const videoGeo = {geometry_json};
 
     // DOM Elements
     document.getElementById("title-text").textContent = objectName || "Articulated Model";
@@ -366,6 +372,7 @@ def create_3d_viewer_html(
     document.getElementById("tel-child").textContent = primaryJoint.child;
 
     const isPrismatic = primaryJoint.type.toLowerCase().includes("prismatic") || primaryJoint.type.toLowerCase().includes("slider");
+    const isContinuous = primaryJoint.type.toLowerCase().includes("continuous");
     const lowerLimit = primaryJoint.limits.lower;
     const upperLimit = primaryJoint.limits.upper;
 
@@ -455,6 +462,7 @@ def create_3d_viewer_html(
     const isLaptop = nameLower.includes("lid") || nameLower.includes("laptop") || nameLower.includes("macbook") || nameLower.includes("display");
     const isDrawer = nameLower.includes("drawer") || nameLower.includes("cabinet") || nameLower.includes("slide");
     const isDoor = nameLower.includes("door") || nameLower.includes("microwave") || nameLower.includes("fridge");
+    const isRotary = nameLower.includes("rotor") || nameLower.includes("rotat") || nameLower.includes("spin") || nameLower.includes("wheel") || nameLower.includes("fan") || nameLower.includes("knob") || nameLower.includes("turntable");
 
     // Kinematic Hierarchy
     const rootGroup = new THREE.Group();
@@ -502,7 +510,86 @@ def create_3d_viewer_html(
     }});
 
     // Build Model Geometries
-    if (isLaptop) {{
+    // --- Per-video reconstruction: this object's own silhouette ---
+    const geoReady = !!(videoGeo && videoGeo.ok && videoGeo.static_polygon && videoGeo.static_polygon.length >= 3);
+    const GEO_UNIT = (videoGeo && videoGeo.unit_scale) ? videoGeo.unit_scale : 0.3;
+    let MV_DEFAULT_VIEW = null;
+
+    function extrudePolygon(points, depth, colorHex) {{
+      const shape = new THREE.Shape();
+      points.forEach((p, i) => {{
+        const x = p[0] * GEO_UNIT, y = p[1] * GEO_UNIT;
+        if (i === 0) shape.moveTo(x, y); else shape.lineTo(x, y);
+      }});
+      shape.closePath();
+      const geom = new THREE.ExtrudeGeometry(shape, {{
+        depth: depth,
+        bevelEnabled: true,
+        bevelSize: depth * 0.06,
+        bevelThickness: depth * 0.06,
+        bevelSegments: 1,
+        curveSegments: 1,
+        steps: 1
+      }});
+      geom.translate(0, 0, -depth / 2);
+      geom.computeVertexNormals();
+      const mat = new THREE.MeshStandardMaterial({{
+        color: new THREE.Color(colorHex || "#94a3b8"),
+        metalness: 0.25,
+        roughness: 0.65,
+        side: THREE.DoubleSide
+      }});
+      const mesh = new THREE.Mesh(geom, mat);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      return mesh;
+    }}
+
+    if (geoReady) {{
+      // --- Reconstruction: silhouette measured from the uploaded video ---
+      const depth = videoGeo.thickness || 0.02;
+      baseMesh = extrudePolygon(videoGeo.static_polygon, depth, videoGeo.static_color);
+      rootGroup.add(baseMesh);
+
+      const pivot = videoGeo.pivot || [0.5, 0.5];
+      const px = pivot[0] * GEO_UNIT, py = pivot[1] * GEO_UNIT;
+      jointPivotGroup.position.set(px, py, 0);
+      rootGroup.add(jointPivotGroup);
+
+      hingePinMesh = new THREE.Mesh(new THREE.SphereGeometry(Math.max(0.004, depth * 0.3), 16, 16), hingeMat);
+      jointPivotGroup.add(hingePinMesh);
+
+      if (videoGeo.moving_polygon && videoGeo.moving_polygon.length >= 3) {{
+        childMesh = extrudePolygon(videoGeo.moving_polygon, depth * 0.92, videoGeo.moving_color);
+        childMesh.position.set(-px, -py, depth * 0.03);
+      }} else {{
+        childMesh = new THREE.Mesh(new THREE.BoxGeometry(0.012, 0.012, 0.012), accentMat);
+      }}
+      childGroup.add(childMesh);
+      jointPivotGroup.add(childGroup);
+
+      // Centre the reconstruction on the origin and rest it on the floor grid
+      const modelBounds = new THREE.Box3().setFromObject(rootGroup);
+      if (isFinite(modelBounds.min.y)) {{
+        rootGroup.position.x -= (modelBounds.min.x + modelBounds.max.x) / 2;
+        rootGroup.position.z -= (modelBounds.min.z + modelBounds.max.z) / 2;
+        rootGroup.position.y -= modelBounds.min.y;
+      }}
+
+      // Frame the camera on the object that was actually reconstructed
+      const modelHeight = Math.max(0.05, modelBounds.max.y - modelBounds.min.y);
+      const modelWidth = Math.max(0.06, modelBounds.max.x - modelBounds.min.x);
+      const modelSpan = Math.max(modelWidth, modelHeight, 0.06);
+      const viewDistance = modelSpan * 1.8;
+      const viewTarget = new THREE.Vector3(0, modelHeight * 0.45, 0);
+      camera.position.set(viewDistance * 0.45, modelHeight * 0.75 + modelSpan * 0.2, viewDistance);
+      controls.target.copy(viewTarget);
+      controls.minDistance = modelSpan * 0.4;
+      controls.maxDistance = modelSpan * 6.0;
+      controls.update();
+      MV_DEFAULT_VIEW = {{ pos: camera.position.clone(), target: viewTarget.clone() }};
+
+    }} else if (isLaptop) {{
       // --- Laptop Base ---
       const baseW = 0.31, baseD = 0.215, baseH = 0.012;
       const baseGeom = new THREE.BoxGeometry(baseW, baseH, baseD);
@@ -611,6 +698,56 @@ def create_3d_viewer_html(
       childGroup.add(childMesh);
       jointPivotGroup.add(childGroup);
 
+    }} else if (isRotary) {{
+      // --- Rotation Model: pedestal + spinning rotor (continuous joint) ---
+      const pedW = 0.11, pedH = 0.05, pedD = 0.11;
+      baseMesh = new THREE.Mesh(new THREE.BoxGeometry(pedW, pedH, pedD), chassisMat);
+      baseMesh.position.set(0, pedH / 2, 0);
+      baseMesh.castShadow = true;
+      baseMesh.receiveShadow = true;
+      rootGroup.add(baseMesh);
+
+      // Support column carrying the rotor axle
+      const colH = 0.14;
+      const colMesh = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.016, colH, 20), accentMat);
+      colMesh.position.set(0, pedH + colH / 2, 0);
+      colMesh.castShadow = true;
+      rootGroup.add(colMesh);
+
+      // Pivot sits on top of the column; axle points along the joint axis
+      jointPivotGroup.position.set(0, pedH + colH, 0);
+      rootGroup.add(jointPivotGroup);
+
+      // Axle hub (cylinder aligned with Z so the rotor disc faces the camera)
+      const axleGeom = new THREE.CylinderGeometry(0.012, 0.012, 0.045, 24);
+      axleGeom.rotateX(Math.PI / 2);
+      hingePinMesh = new THREE.Mesh(axleGeom, hingeMat);
+      jointPivotGroup.add(hingePinMesh);
+
+      // Rotor disc + blades spin as one rigid body about the axle
+      const hubGeom = new THREE.CylinderGeometry(0.032, 0.032, 0.018, 28);
+      hubGeom.rotateX(Math.PI / 2);
+      const hubMesh = new THREE.Mesh(hubGeom, accentMat);
+      hubMesh.castShadow = true;
+      childGroup.add(hubMesh);
+
+      for (let blade = 0; blade < 4; blade++) {{
+        const ang = blade * Math.PI / 2;
+        const bladeGeom = new THREE.BoxGeometry(0.055, 0.105, 0.006);
+        const bladeMesh = new THREE.Mesh(bladeGeom, chassisMat);
+        bladeMesh.position.set(Math.sin(ang) * 0.085, Math.cos(ang) * 0.085, 0.004);
+        bladeMesh.rotation.z = -ang;
+        bladeMesh.castShadow = true;
+        childGroup.add(bladeMesh);
+      }}
+
+      // Tip marker so the rotation is easy to read
+      const tipMesh = new THREE.Mesh(new THREE.SphereGeometry(0.014, 16, 16), hingeMat);
+      tipMesh.position.set(0, 0.135, 0.008);
+      childGroup.add(tipMesh);
+
+      jointPivotGroup.add(childGroup);
+
     }} else {{
       // --- Generic Robot Articulation ---
       const bW = 0.22, bH = 0.06, bD = 0.22;
@@ -693,8 +830,14 @@ def create_3d_viewer_html(
     // Reset View
     btnReset.addEventListener("click", () => {{
       controls.reset();
-      camera.position.set(0.42, 0.35, 0.48);
-      controls.target.set(0, 0.05, 0);
+      if (MV_DEFAULT_VIEW) {{
+        camera.position.copy(MV_DEFAULT_VIEW.pos);
+        controls.target.copy(MV_DEFAULT_VIEW.target);
+      }} else {{
+        camera.position.set(0.42, 0.35, 0.48);
+        controls.target.set(0, 0.05, 0);
+      }}
+      controls.update();
     }});
 
     // Toggle Grid
@@ -723,18 +866,38 @@ def create_3d_viewer_html(
     slider.value = initialVal;
     setJointValue(initialVal);
 
+    // A continuous (rotating) mechanism plays itself: the blades start spinning
+    // as soon as the model opens, and Play/Pause still works on top of it.
+    if (isContinuous) {{
+      isAnimating = true;
+      btnAnimate.classList.add("active");
+      animIcon.textContent = "⏸";
+      animText.textContent = "Pause";
+      animClock.start();
+    }}
+
     // Render & Animation Loop
     function animate() {{
       requestAnimationFrame(animate);
 
       if (isAnimating) {{
-        const time = animClock.getElapsedTime() * 1.8;
-        const progress = (Math.sin(time) + 1.0) / 2.0; // 0.0 to 1.0
-        const minVal = parseFloat(slider.min);
-        const maxVal = parseFloat(slider.max);
-        const curVal = minVal + (maxVal - minVal) * progress;
-        slider.value = curVal;
-        setJointValue(curVal);
+        const time = animClock.getElapsedTime();
+        if (isContinuous) {{
+          // Unbounded spin: run the angle past 360° and wrap for the readout
+          const minVal = parseFloat(slider.min);
+          const maxVal = parseFloat(slider.max);
+          const span = maxVal - minVal;
+          const curVal = minVal + ((time * 220) % span);
+          slider.value = curVal;
+          setJointValue(curVal);
+        }} else {{
+          const progress = (Math.sin(time * 1.8) + 1.0) / 2.0; // 0.0 to 1.0
+          const minVal = parseFloat(slider.min);
+          const maxVal = parseFloat(slider.max);
+          const curVal = minVal + (maxVal - minVal) * progress;
+          slider.value = curVal;
+          setJointValue(curVal);
+        }}
       }}
 
       controls.update();

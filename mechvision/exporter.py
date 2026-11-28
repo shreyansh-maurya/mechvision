@@ -17,13 +17,16 @@ class URDFExporter:
         self.config = config or {}
         self.precision = self.config.get("precision", 4)
 
-    def export(self, joints: List[Dict[str, Any]], output_dir: Path) -> Path:
+    def export(self, joints: List[Dict[str, Any]], output_dir: Path,
+               dimensions: Optional[Dict[str, Dict[str, float]]] = None) -> Path:
         """
         Export joints to URDF and MJCF formats.
 
         Args:
             joints: List of fitted joint parameters
             output_dir: Output directory
+            dimensions: Optional measured link dimensions (from the video),
+                e.g. {"base": {x,y,z,mass}, "child": {x,y,z,mass}}
 
         Returns:
             Path to exported URDF file
@@ -34,16 +37,30 @@ class URDFExporter:
 
         # Generate URDF
         urdf_path = model_dir / "model.urdf"
-        self._write_urdf(joints, urdf_path)
+        self._write_urdf(joints, urdf_path, dimensions)
 
         # Generate MJCF
         mjcf_path = model_dir / "model.xml"
-        self._write_mjcf(joints, mjcf_path)
+        self._write_mjcf(joints, mjcf_path, dimensions)
 
         return urdf_path
 
-    def _determine_dimensions(self, joints: List[Dict[str, Any]]) -> Dict[str, Dict[str, float]]:
-        """Determine realistic physical dimensions based on joint context."""
+    def _determine_dimensions(self, joints: List[Dict[str, Any]],
+                              override: Optional[Dict[str, Dict[str, float]]] = None
+                              ) -> Dict[str, Dict[str, float]]:
+        """Measured dimensions when available, otherwise context-based defaults."""
+        if override and override.get("base") and override.get("child"):
+            dims = {}
+            for key, default_mass in (("base", 1.0), ("child", 0.5)):
+                part = override[key]
+                dims[key] = {
+                    "x": round(float(part.get("x", 0.1)), 4),
+                    "y": round(float(part.get("y", 0.1)), 4),
+                    "z": round(float(part.get("z", 0.02)), 4),
+                    "mass": round(float(part.get("mass", default_mass)), 3),
+                }
+            return dims
+
         context = " ".join([
             str(j.get("name", "")) + " " + str(j.get("child", "")) + " " + str(j.get("parent", ""))
             for j in joints
@@ -63,6 +80,12 @@ class URDFExporter:
             return {
                 "base": {"x": 0.45, "y": 0.35, "z": 0.32, "mass": 6.5},
                 "child": {"x": 0.42, "y": 0.02, "z": 0.30, "mass": 1.0},
+            }
+        elif any(w in context for w in ["rotor", "rotat", "spin", "wheel", "fan", "knob", "turntable"]):
+            # Rotation model: pedestal base + thin spinning rotor disc
+            return {
+                "base": {"x": 0.10, "y": 0.10, "z": 0.18, "mass": 1.8},
+                "child": {"x": 0.34, "y": 0.34, "z": 0.03, "mass": 0.6},
             }
         else:
             return {
@@ -84,9 +107,10 @@ class URDFExporter:
             "izz": round(izz, 6),
         }
 
-    def _write_urdf(self, joints: List[Dict[str, Any]], output_path: Path):
+    def _write_urdf(self, joints: List[Dict[str, Any]], output_path: Path,
+                    dimensions: Optional[Dict[str, Dict[str, float]]] = None):
         """Write valid URDF format file with materials and physical properties."""
-        dims = self._determine_dimensions(joints)
+        dims = self._determine_dimensions(joints, dimensions)
         base_dim = dims["base"]
         child_dim = dims["child"]
 
@@ -165,9 +189,10 @@ class URDFExporter:
                 in_elem.set(k, str(v))
 
             # Joint definition
+            joint_type = joint.get("type", "revolute")
             joint_elem = ET.SubElement(robot, "joint")
             joint_elem.set("name", joint.get("name", "joint_0"))
-            joint_elem.set("type", joint.get("type", "revolute"))
+            joint_elem.set("type", joint_type)
 
             parent = ET.SubElement(joint_elem, "parent")
             parent.set("link", parent_name)
@@ -184,21 +209,26 @@ class URDFExporter:
             axis_data = joint.get("axis", [0.0, 0.0, 1.0])
             axis.set("xyz", f"{axis_data[0]} {axis_data[1]} {axis_data[2]}")
 
-            limit = ET.SubElement(joint_elem, "limit")
-            limits = joint.get("limits", {"lower": -1.57, "upper": 1.57, "velocity": 2.0, "effort": 10.0})
-            limit.set("lower", str(round(float(limits.get("lower", 0.0)), self.precision)))
-            limit.set("upper", str(round(float(limits.get("upper", 1.57)), self.precision)))
-            limit.set("velocity", str(limits.get("velocity", 2.0)))
-            limit.set("effort", str(limits.get("effort", 10.0)))
+            # Fixed joints take no limit element in URDF
+            if joint_type != "fixed":
+                limit = ET.SubElement(joint_elem, "limit")
+                limits = joint.get("limits", {"lower": -1.57, "upper": 1.57, "velocity": 2.0, "effort": 10.0})
+                # A continuous joint spins freely: URDF forbids lower/upper bounds on it
+                if joint_type != "continuous":
+                    limit.set("lower", str(round(float(limits.get("lower", 0.0)), self.precision)))
+                    limit.set("upper", str(round(float(limits.get("upper", 1.57)), self.precision)))
+                limit.set("velocity", str(limits.get("velocity", 2.0)))
+                limit.set("effort", str(limits.get("effort", 10.0)))
 
         # Write formatted XML
         tree = ET.ElementTree(robot)
         ET.indent(tree, space="  ")
         tree.write(output_path, encoding="utf-8", xml_declaration=True)
 
-    def _write_mjcf(self, joints: List[Dict[str, Any]], output_path: Path):
+    def _write_mjcf(self, joints: List[Dict[str, Any]], output_path: Path,
+                    dimensions: Optional[Dict[str, Dict[str, float]]] = None):
         """Write MJCF (MuJoCo) format file."""
-        dims = self._determine_dimensions(joints)
+        dims = self._determine_dimensions(joints, dimensions)
         base_dim = dims["base"]
         child_dim = dims["child"]
 
@@ -248,7 +278,8 @@ class URDFExporter:
             axis_data = joint.get("axis", [0.0, 0.0, 1.0])
             joint_elem.set("axis", f"{axis_data[0]} {axis_data[1]} {axis_data[2]}")
             limits = joint.get("limits", {"lower": -1.57, "upper": 1.57})
-            joint_elem.set("range", f"{limits.get('lower', 0.0)} {limits.get('upper', 1.57)}")
+            if j_type != "continuous":
+                joint_elem.set("range", f"{limits.get('lower', 0.0)} {limits.get('upper', 1.57)}")
 
             geom_c = ET.SubElement(body, "geom")
             geom_c.set("type", "box")
