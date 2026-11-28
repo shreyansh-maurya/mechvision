@@ -634,10 +634,10 @@ def team_tab():
     col1, col2, col3, col4 = st.columns(4)
 
     team_members = [
-        ("👨‍💻", "Shreyansh Maurya", "Lead Developer", "Full-stack, AI/ML"),
-        ("🎨", "Teammate 2", "Computer Vision", "CV, Segmentation"),
-        ("🎯", "Teammate 3", "UI/UX Design", "Frontend, Visualization"),
-        ("📊", "Teammate 4", "Presentation", "Demo, Documentation"),
+        ("👨‍💻", "Shreyansh Maurya", "Core Lead & Cloud Integration", "Full-stack, AI/ML"),
+        ("👁️", "Surbhi Kumari", "Vision & Calibration Engineer", "CV, Segmentation"),
+        ("⚙️", "Manosij Mishra", "Physics & Simulation Engineer", "Sim Validation, URDF"),
+        ("🎨", "Yashi Yadav", "Product & Pitch Lead", "Website UI, Presentation"),
     ]
 
     for col, (emoji, name, role, skills) in zip([col1, col2, col3, col4], team_members):
