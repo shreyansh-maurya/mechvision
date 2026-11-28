@@ -6,7 +6,7 @@ Powered by Google Gemini AI
 
 import streamlit as st
 try:
-    from simulation.streamlit_tab import render_simulation_tab
+    from mechvision.streamlit_tab import render_simulation_tab
 except Exception:
     render_simulation_tab = None
 import streamlit.components.v1 as components
