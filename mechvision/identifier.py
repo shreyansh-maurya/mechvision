@@ -1,5 +1,5 @@
 """Component identification: Gemini (strict JSON) with offline fallback."""
-import json, re, base64
+import json, re, os
 from .schema import Component, Joint, EVIDENCE, JOINTS
 
 PROMPT = """You are a mechanical engineer. From these video frames identify the main object and its
@@ -19,13 +19,13 @@ def _c(i, n, cat, pos, size, purpose, conn=(), mv="static", mat="unknown", ev="i
 
 def _fallback(hint):
     h = (hint or "").lower()
-    if "laptop" in h:
+    if any(w in h for w in ("laptop", "macbook", "notebook")):
         cs = [_c("base", "Chassis", "structure", [0, 0, .01], [.34, .23, .02], "Houses keyboard and electronics", ["hinge"]),
               _c("hinge", "Hinge", "joint", [0, -.115, .03], [.3, .02, .02], "Allows display rotation", ["base", "display"], "rotates about X"),
               _c("display", "Display Lid", "panel", [0, -.115, .13], [.34, .01, .21], "Shows output", ["hinge"], "rotates")]
         js = [Joint("hinge_joint", "revolute", "base", "display", [1, 0, 0], [0, -.115, .03], [0, 2.0], 0)]
         return "Laptop", cs, js
-    if "drawer" in h:
+    if "drawer" in h or "cabinet" in h:
         cs = [_c("cabinet", "Cabinet", "structure", [0, 0, 0], [.5, .4, .4], "Holds drawer", ["rail"]),
               _c("rail", "Drawer Rails", "guide", [0, 0, -.05], [.02, .38, .02], "Guides sliding", ["cabinet", "drawer"], "static"),
               _c("drawer", "Drawer", "slider", [0, .02, 0], [.44, .34, .15], "Stores items", ["rail"], "slides along Y")]
@@ -77,7 +77,9 @@ def identify_components(frames, api_key=None, hint="", model_name="gemini-2.0-fl
             genai.configure(api_key=api_key)
             parts = [PROMPT % (hint or "none")]
             for f in frames[:8]:
-                if not isinstance(f, (bytes, bytearray)):
+                if isinstance(f, (str, os.PathLike)):
+                    f = open(f, "rb").read()          # frame file paths from app.py
+                elif not isinstance(f, (bytes, bytearray)):
                     import cv2
                     f = cv2.imencode(".jpg", f)[1].tobytes()
                 parts.append({"mime_type": "image/jpeg", "data": bytes(f)})
