@@ -5,6 +5,7 @@ Powered by Google Gemini AI
 """
 
 import streamlit as st
+import streamlit.components.v1 as components
 import os
 import cv2
 import tempfile
@@ -12,7 +13,9 @@ from pathlib import Path
 from datetime import datetime
 
 # Import MechVision modules
-from mechvision import GeminiClient, URDFExporter
+from mechvision.gemini_client import GeminiClient
+from mechvision.exporter import URDFExporter
+from mechvision.visualizer import create_3d_viewer_html
 
 # Page Configuration
 st.set_page_config(
@@ -104,15 +107,16 @@ def extract_frames(video_path, max_frames=10):
     # Sample frames evenly
     indices = list(range(0, frame_count, frame_count // max_frames))[:max_frames]
 
-    with tempfile.TemporaryDirectory() as tmpdir:
-        tmpdir = Path(tmpdir)
-        for i, idx in enumerate(indices):
-            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-            ret, frame = cap.read()
-            if ret:
-                frame_path = tmpdir / f"frame_{i}.jpg"
-                cv2.imwrite(str(frame_path), frame)
-                frames.append(str(frame_path))
+    # Create a persistent temp directory (not auto-deleted)
+    tmpdir = Path(tempfile.mkdtemp(prefix="mechvision_"))
+
+    for i, idx in enumerate(indices):
+        cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+        ret, frame = cap.read()
+        if ret:
+            frame_path = tmpdir / f"frame_{i}.jpg"
+            cv2.imwrite(str(frame_path), frame)
+            frames.append(str(frame_path))
 
     cap.release()
     return frames
@@ -286,61 +290,128 @@ def demo_tab():
                         # Analyze frames
                         analysis = client.analyze_video_frames(frames)
 
+                        # Store in session state to persist across button clicks
+                        st.session_state.analysis = analysis
+                        st.session_state.frames = frames
+
                         st.success("✅ Analysis complete!")
-
-                        # Display results
-                        st.subheader("📊 Analysis Results")
-
-                        col1, col2 = st.columns(2)
-
-                        with col1:
-                            st.markdown("### Object: " + analysis.get("object_name", "Unknown"))
-
-                        with col2:
-                            st.metric("Joints Detected", analysis.get("total_joints", 0))
-
-                        # Display joint details
-                        if "joints" in analysis:
-                            st.subheader("🔧 Joint Details")
-
-                            for i, joint in enumerate(analysis["joints"]):
-                                with st.expander(f"Joint {i+1}: {joint.get('name', 'Unnamed')}", expanded=True):
-                                    col_a, col_b, col_c = st.columns(3)
-
-                                    with col_a:
-                                        st.markdown(f"**Type:** {joint.get('type', 'N/A')}")
-                                        st.markdown(f"**Axis:** {joint.get('axis', 'N/A')}")
-
-                                    with col_b:
-                                        st.markdown(f"**Parent:** {joint.get('parent_part', 'N/A')}")
-                                        st.markdown(f"**Child:** {joint.get('child_part', 'N/A')}")
-
-                                    with col_c:
-                                        st.markdown(f"**Limits:** {joint.get('approximate_limits', 'N/A')}")
-
-                            # Generate URDF
-                            if st.button("📦 Generate URDF"):
-                                with st.spinner("Generating URDF/MJCF files..."):
-                                    joints = client.extract_joint_parameters(analysis)
-
-                                    # Export
-                                    exporter = URDFExporter()
-                                    output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
-                                    urdf_path = exporter.export(joints, output_dir)
-
-                                    st.success(f"✅ URDF saved to: {urdf_path}")
-
-                                    # Display file contents
-                                    with st.expander("📄 View Generated URDF"):
-                                        with open(urdf_path, 'r') as f:
-                                            st.code(f.read(), language="xml")
-
                     except Exception as e:
-                        st.error(f"❌ Error: {str(e)}")
+                        st.error(f"❌ Error during analysis: {str(e)}")
+
+            # Display results if we have analysis in session state
+            if "analysis" in st.session_state:
+                analysis = st.session_state.analysis
+
+                st.subheader("📊 Analysis Results")
+
+                col1, col2 = st.columns(2)
+
+                with col1:
+                    st.markdown("### Object: " + analysis.get("object_name", "Unknown"))
+
+                with col2:
+                    st.metric("Joints Detected", analysis.get("total_joints", 0))
+
+                # Display joint details
+                if "joints" in analysis:
+                    st.subheader("🔧 Joint Details")
+
+                    for i, joint in enumerate(analysis["joints"]):
+                        with st.expander(f"Joint {i+1}: {joint.get('name', 'Unnamed')}", expanded=True):
+                            col_a, col_b, col_c = st.columns(3)
+
+                            with col_a:
+                                st.markdown(f"**Type:** {joint.get('type', 'N/A')}")
+                                st.markdown(f"**Axis:** {joint.get('axis', 'N/A')}")
+
+                            with col_b:
+                                st.markdown(f"**Parent:** {joint.get('parent_part', 'N/A')}")
+                                st.markdown(f"**Child:** {joint.get('child_part', 'N/A')}")
+
+                            with col_c:
+                                st.markdown(f"**Limits:** {joint.get('approximate_limits', 'N/A')}")
+
+                    # Generate URDF and 3D Model button
+                    if st.button("🚀 Generate 3D Model & URDF", type="primary"):
+                        with st.spinner("Generating 3D Kinematic Model & URDF/MJCF files..."):
+                            try:
+                                client = GeminiClient()
+                                joints = client.extract_joint_parameters(analysis)
+
+                                # Export
+                                exporter = URDFExporter()
+                                output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
+                                urdf_path = exporter.export(joints, output_dir)
+                                mjcf_path = output_dir / "model" / "model.xml"
+
+                                st.session_state.urdf_path = str(urdf_path)
+                                st.session_state.mjcf_path = str(mjcf_path)
+                                st.session_state.joints = joints
+                                st.session_state.object_name = analysis.get("object_name", "Articulated Model")
+                                st.session_state.urdf_generated = True
+
+                                st.success("✅ 3D Model & URDF successfully generated!")
+                            except Exception as e:
+                                st.error(f"❌ Error generating 3D model: {str(e)}")
+
+                    # Show 3D Model Viewer if generated
+                    if st.session_state.get("urdf_generated") and "joints" in st.session_state:
+                        st.divider()
+                        st.markdown("### 🎮 Interactive 3D Kinematic Digital Twin")
+                        st.caption("Interact with your model in 3D: Drag mouse to rotate/orbit 360°, scroll to zoom, move the joint slider, or click 'Play Motion' for an automatic articulation demonstration.")
+
+                        urdf_path = Path(st.session_state.urdf_path)
+                        urdf_text = ""
+                        if urdf_path.exists():
+                            with open(urdf_path, "r", encoding="utf-8") as f:
+                                urdf_text = f.read()
+
+                        # 3D WebGL Three.js Viewer
+                        viewer_html = create_3d_viewer_html(
+                            st.session_state.joints,
+                            object_name=st.session_state.get("object_name", "Articulated Model"),
+                            urdf_xml=urdf_text
+                        )
+                        components.html(viewer_html, height=620)
+
+                        # Action bar: Downloads & XML views
+                        col_d1, col_d2 = st.columns(2)
+                        with col_d1:
+                            st.download_button(
+                                "📥 Download URDF (.urdf)",
+                                data=urdf_text,
+                                file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.urdf",
+                                mime="application/xml",
+                                use_container_width=True
+                            )
+                        with col_d2:
+                            mjcf_path = Path(st.session_state.get("mjcf_path", ""))
+                            mjcf_text = ""
+                            if mjcf_path.exists():
+                                with open(mjcf_path, "r", encoding="utf-8") as f:
+                                    mjcf_text = f.read()
+                            st.download_button(
+                                "📥 Download MJCF (.xml)",
+                                data=mjcf_text if mjcf_text else urdf_text,
+                                file_name=f"{st.session_state.get('object_name', 'model').lower().replace(' ', '_')}.xml",
+                                mime="application/xml",
+                                use_container_width=True
+                            )
+
+                        with st.expander("📄 View Generated URDF (XML)"):
+                            st.code(urdf_text, language="xml")
+
+                        if mjcf_text:
+                            with st.expander("📄 View MuJoCo MJCF (XML)"):
+                                st.code(mjcf_text, language="xml")
 
         finally:
             # Cleanup temp file
-            os.unlink(video_path)
+            if 'video_path' in locals():
+                try:
+                    os.unlink(video_path)
+                except:
+                    pass
 
 
 def results_tab():
@@ -405,7 +476,58 @@ def results_tab():
             with col3:
                 st.metric("Accuracy", obj['accuracy'])
 
+            # Interactive 3D Model expander for demo gallery
+            with st.expander(f"🎮 Interactive 3D Preview: {obj['name']}"):
+                demo_joints = _get_demo_joints_for_object(obj['name'])
+                demo_html = create_3d_viewer_html(demo_joints, object_name=obj['name'])
+                components.html(demo_html, height=480)
+
             st.divider()
+
+
+def _get_demo_joints_for_object(name: str):
+    """Generate demo joint data for gallery objects."""
+    n = name.lower()
+    if "macbook" in n or "laptop" in n:
+        return [{
+            "name": "lid_hinge_joint",
+            "type": "revolute",
+            "axis": [1.0, 0.0, 0.0],
+            "origin": {"x": 0.0, "y": 0.105, "z": 0.012},
+            "limits": {"lower": 0.0, "upper": 2.356, "velocity": 2.0, "effort": 10.0},
+            "parent": "base_link",
+            "child": "display_lid"
+        }]
+    elif "drawer" in n or "cabinet" in n:
+        return [{
+            "name": "drawer_slide_joint",
+            "type": "prismatic",
+            "axis": [0.0, 0.0, 1.0],
+            "origin": {"x": 0.0, "y": 0.12, "z": 0.0},
+            "limits": {"lower": 0.0, "upper": 0.248, "velocity": 0.5, "effort": 50.0},
+            "parent": "cabinet_body",
+            "child": "sliding_drawer"
+        }]
+    elif "microwave" in n or "door" in n:
+        return [{
+            "name": "door_hinge_joint",
+            "type": "revolute",
+            "axis": [0.0, 1.0, 0.0],
+            "origin": {"x": 0.22, "y": 0.0, "z": 0.14},
+            "limits": {"lower": 0.0, "upper": 1.919, "velocity": 1.5, "effort": 15.0},
+            "parent": "microwave_body",
+            "child": "front_door"
+        }]
+    else:
+        return [{
+            "name": "arm_pivot_joint",
+            "type": "revolute",
+            "axis": [1.0, 0.0, 0.0],
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.05},
+            "limits": {"lower": -0.785, "upper": 3.141, "velocity": 2.0, "effort": 10.0},
+            "parent": "base_stand",
+            "child": "lamp_arm"
+        }]
 
 
 def how_it_works_tab():

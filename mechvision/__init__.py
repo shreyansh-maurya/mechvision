@@ -12,6 +12,7 @@ from .tracker import PartTracker
 from .fitter import JointFitter
 from .exporter import URDFExporter
 from .gemini_client import GeminiClient
+from .visualizer import create_3d_viewer_html
 
 __all__ = [
     "VideoProcessor",
@@ -20,4 +21,5 @@ __all__ = [
     "JointFitter",
     "URDFExporter",
     "GeminiClient",
+    "create_3d_viewer_html",
 ]
