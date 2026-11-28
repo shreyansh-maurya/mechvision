@@ -106,7 +106,8 @@ Return your response as JSON with this structure:
     def analyze_video_frames(
         self,
         frame_paths: List[str],
-        object_hint: str = "Auto-detect"
+        object_hint: str = "Auto-detect",
+        geometry: Optional[Dict[str, Any]] = None
     ) -> Dict[str, Any]:
         """
         Analyze multiple frames to understand object articulation.
@@ -114,7 +115,7 @@ Return your response as JSON with this structure:
         to calibrated offline kinematic estimation based on visual cues.
         """
         if not self.is_connected:
-            return self._offline_video_analysis(frame_paths, object_hint)
+            return self._offline_video_analysis(frame_paths, object_hint, geometry)
 
         prompt = """These frames are from a video of an articulated object.
 Analyze all frames together to understand:
@@ -122,6 +123,7 @@ Analyze all frames together to understand:
 2. How many moving parts/joints does it have?
 3. What is the range of motion for each joint?
 4. Are there any constraints or limits?
+5. Use joint type "continuous" for parts that spin freely through unlimited 360° rotation (wheels, fans, knobs, rotors, turntables).
 
 Return as JSON:
 {
@@ -130,7 +132,7 @@ Return as JSON:
   "joints": [
     {
       "name": "joint_name",
-      "type": "hinge|slider|chain",
+      "type": "hinge|slider|chain|continuous",
       "axis": "x|y|z",
       "approximate_limits": "min to max",
       "parent_part": "parent_link_name",
@@ -153,7 +155,7 @@ Return as JSON:
             print(f"Gemini API call failed, using offline fallback: {e}")
 
         # Fallback if API call failed
-        fallback = self._offline_video_analysis(frame_paths, object_hint)
+        fallback = self._offline_video_analysis(frame_paths, object_hint, geometry)
         fallback["api_warning"] = "Analysis completed via Offline Kinematics Engine (Cloud API unreachable or key not set)."
         return fallback
 
@@ -176,14 +178,37 @@ Return as JSON:
             ]
         }
 
-    def _offline_video_analysis(self, frame_paths: List[str], object_hint: str = "Auto-detect") -> Dict[str, Any]:
+    def _offline_video_analysis(self, frame_paths: List[str], object_hint: str = "Auto-detect",
+                                geometry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         """
         High-fidelity offline kinematic analysis.
-        Uses the user-selected object type hint to produce a calibrated digital twin.
+        Uses the user-selected object type hint to produce a calibrated digital twin,
+        and measures the actual motion when the user asks for auto-detection.
         """
         hint = str(object_hint).lower()
 
-        if "drawer" in hint or "slider" in hint:
+        # Auto-detect: classify the motion from the footage instead of assuming a shape
+        if not hint.strip() or "auto" in hint:
+            return self._auto_detect_model(frame_paths, geometry)
+
+        if any(w in hint for w in ("rotat", "wheel", "fan", "knob", "rotor", "turntable", "spinner", "gear", "dial", "propeller")):
+            # Continuous rotation model: freely spinning mechanism (no joint limits)
+            return {
+                "object_name": "Continuous Rotation Mechanism",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "joints": [
+                    {
+                        "name": "rotor_spin_joint",
+                        "type": "continuous",
+                        "axis": "z",
+                        "approximate_limits": "continuous",
+                        "parent_part": "mount_base",
+                        "child_part": "rotating_rotor"
+                    }
+                ]
+            }
+        elif "drawer" in hint or "slider" in hint:
             return {
                 "object_name": "Articulated Drawer Cabinet",
                 "total_joints": 1,
@@ -239,8 +264,7 @@ Return as JSON:
                     }
                 ]
             }
-        else:
-            # Default: Laptop lid / Revolute mechanism
+        elif "laptop" in hint or "lid" in hint:
             return {
                 "object_name": "Laptop Display Assembly",
                 "total_joints": 1,
@@ -256,6 +280,138 @@ Return as JSON:
                     }
                 ]
             }
+        elif "static" in hint or "rigid" in hint:
+            return {
+                "object_name": "Rigid Static Assembly",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "joints": [
+                    {
+                        "name": "fixed_mount_joint",
+                        "type": "fixed",
+                        "axis": "z",
+                        "approximate_limits": "0 to 0",
+                        "parent_part": "mount_base",
+                        "child_part": "fixed_part"
+                    }
+                ]
+            }
+        else:
+            # Unknown category: stay neutral instead of assuming a laptop lid
+            return {
+                "object_name": "Articulated Mechanism",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "joints": [
+                    {
+                        "name": "primary_hinge_joint",
+                        "type": "hinge",
+                        "axis": "z",
+                        "approximate_limits": "0 to 120 degrees",
+                        "parent_part": "base_fixture",
+                        "child_part": "articulating_link"
+                    }
+                ]
+            }
+
+    def _auto_detect_model(self, frame_paths: List[str],
+                           geometry: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        """
+        Auto-detect the mechanism type from the video's measured motion.
+
+        Uses `mechvision.reconstruct.analyze_frames` (silhouette + optical flow) to
+        decide between rotation, linear translation and a rigid/static assembly
+        instead of always falling back to a canned hinge model.
+        """
+        geo = geometry
+        if not geo or not geo.get("ok"):
+            try:
+                from .reconstruct import analyze_frames
+            except Exception:  # pragma: no cover - direct module execution
+                from mechvision.reconstruct import analyze_frames
+            try:
+                geo = analyze_frames(frame_paths or [])
+            except Exception:
+                geo = {}
+
+        motion = str((geo or {}).get("motion") or "unknown").lower()
+        confidence = 0.9 if motion in ("rotation", "translation", "static") else 0.4
+
+        if motion == "rotation":
+            return {
+                "object_name": "Rotating Mechanism (auto-detected)",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "detected_motion": "rotation",
+                "confidence": confidence,
+                "joints": [
+                    {
+                        "name": "rotor_spin_joint",
+                        "type": "continuous",
+                        "axis": "z",
+                        "approximate_limits": "continuous",
+                        "parent_part": "mount_base",
+                        "child_part": "rotating_rotor"
+                    }
+                ]
+            }
+
+        if motion == "translation":
+            return {
+                "object_name": "Linear Sliding Mechanism (auto-detected)",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "detected_motion": "translation",
+                "confidence": confidence,
+                "joints": [
+                    {
+                        "name": "linear_slide_joint",
+                        "type": "slider",
+                        "axis": "z",
+                        "approximate_limits": "0 to 250 mm",
+                        "parent_part": "guide_frame",
+                        "child_part": "sliding_carriage"
+                    }
+                ]
+            }
+
+        if motion == "static":
+            return {
+                "object_name": "Rigid Static Assembly (auto-detected)",
+                "total_joints": 1,
+                "is_offline_mode": True,
+                "detected_motion": "static",
+                "confidence": confidence,
+                "joints": [
+                    {
+                        "name": "fixed_mount_joint",
+                        "type": "fixed",
+                        "axis": "z",
+                        "approximate_limits": "0 to 0",
+                        "parent_part": "mount_base",
+                        "child_part": "fixed_part"
+                    }
+                ]
+            }
+
+        # Motion could not be measured (too few frames / no object found)
+        return {
+            "object_name": "Articulated Mechanism (motion unresolved)",
+            "total_joints": 1,
+            "is_offline_mode": True,
+            "detected_motion": "unknown",
+            "confidence": confidence,
+            "joints": [
+                {
+                    "name": "primary_hinge_joint",
+                    "type": "hinge",
+                    "axis": "z",
+                    "approximate_limits": "0 to 120 degrees",
+                    "parent_part": "base_fixture",
+                    "child_part": "articulating_link"
+                }
+            ]
+        }
 
     def extract_joint_parameters(self, frame_analysis: Dict[str, Any]) -> List[Dict[str, Any]]:
         """Convert frame analysis into URDF-ready joint parameters."""
@@ -304,6 +460,9 @@ Return as JSON:
             "prismatic": "prismatic",
             "translational": "prismatic",
             "chain": "revolute",
+            "spin": "continuous",
+            "rotate": "continuous",
+            "continuous": "continuous",
             "fixed": "fixed",
         }
         return mapping.get(str(joint_type).lower(), "revolute")
@@ -317,10 +476,21 @@ Return as JSON:
         }
         return mapping.get(str(axis).lower(), [0.0, 0.0, 1.0])
 
-    def _parse_limits(self, limits_str: str) -> Dict[str, float]:
+    def _parse_limits(self, limits_str: str) -> Dict[str, Any]:
         """Parse limits string like '-90 to 90' or '0 to 180' or '0 to 250 mm'."""
         try:
             cleaned = str(limits_str).lower().replace("degrees", "").replace("°", "")
+
+            # Continuous / unlimited joints have no mechanical stop: the full
+            # +/-180 deg sweep is used only so the viewer has something to draw.
+            if "continuous" in cleaned or "unlimited" in cleaned or "infinite" in cleaned:
+                return {
+                    "lower": -3.1416,
+                    "upper": 3.1416,
+                    "velocity": 10.0,
+                    "effort": 5.0,
+                    "continuous": True
+                }
             is_linear = "mm" in cleaned or "m" in cleaned
 
             cleaned = cleaned.replace("mm", "").replace("m", "")

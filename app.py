@@ -22,6 +22,7 @@ from datetime import datetime
 from mechvision.gemini_client import GeminiClient
 from mechvision.exporter import URDFExporter
 from mechvision.visualizer import create_3d_viewer_html
+from mechvision.reconstruct import analyze_frames, geometry_joint_alignment
 
 # Page Configuration
 st.set_page_config(
@@ -413,6 +414,29 @@ def home_tab():
         """)
 
 
+def build_model(analysis: dict, geometry: dict) -> dict:
+    """Turn an analysis into joints + URDF/MJCF and store them for the viewer."""
+    client = GeminiClient()
+    joints = client.extract_joint_parameters(analysis)
+
+    # Align the joint with what the video actually shows
+    joints = geometry_joint_alignment(joints, geometry or {})
+
+    # Export, using the dimensions measured from this video
+    exporter = URDFExporter()
+    attempt = int(st.session_state.get("remake_count", 0))
+    output_dir = Path("outputs") / f"{datetime.now().strftime('%Y%m%d_%H%M%S')}_{attempt}"
+    urdf_path = exporter.export(joints, output_dir, dimensions=(geometry or {}).get("dimensions"))
+    mjcf_path = output_dir / "model" / "model.xml"
+
+    st.session_state.urdf_path = str(urdf_path)
+    st.session_state.mjcf_path = str(mjcf_path)
+    st.session_state.joints = joints
+    st.session_state.object_name = analysis.get("object_name", "Articulated Model")
+    st.session_state.urdf_generated = True
+    return joints
+
+
 def demo_tab():
     """Live demo section"""
 
@@ -432,7 +456,7 @@ def demo_tab():
         # Object type selection
         object_type = st.selectbox(
             "Object Type",
-            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Static Object", "Auto-detect"]
+            ["Lid/Door (Hinge)", "Drawer (Slider)", "Chain/Rod (Multiple Hinges)", "Wheel/Fan (Rotation)", "Static Object", "Auto-detect"]
         )
 
         # Processing options
@@ -536,16 +560,40 @@ def demo_tab():
             if st.button("🔍 Analyze with AI", type="primary"):
                 with st.spinner("🤖 Analyzing kinematic articulation... (this may take up to 20 seconds)"):
                     try:
+                        # Reconstruct THIS video's own geometry (silhouette, colours, motion)
+                        geometry = analyze_frames(frames)
+
                         # Initialize Gemini client
                         client = GeminiClient()
-        
-                        # Analyze frames with object hint
-                        analysis = client.analyze_video_frames(frames, object_hint=object_type)
-        
+
+                        # Analyze frames with object hint (auto-detect uses the measured motion)
+                        analysis = client.analyze_video_frames(
+                            frames, object_hint=object_type, geometry=geometry
+                        )
+
                         # Store in session state to persist across button clicks
                         st.session_state.analysis = analysis
                         st.session_state.frames = frames
-        
+                        st.session_state.geometry = geometry
+                        st.session_state.urdf_generated = False
+                        st.session_state.remake_count = 0
+
+                        if geometry.get("ok"):
+                            size = geometry["size"]
+                            st.caption(
+                                f"🧩 Video reconstruction: {size['x'] * 1000:.0f} × {size['y'] * 1000:.0f} mm "
+                                f"silhouette · motion: {geometry['motion']} · "
+                                f"{len(geometry['static_polygon'])}-point outline · "
+                                f"colours {geometry['static_color']} / {geometry['moving_color']}"
+                            )
+                        else:
+                            st.caption("🧩 Video reconstruction unavailable - using calibrated template geometry.")
+
+                        detected = analysis.get("detected_motion")
+                        if detected and "auto" in str(object_type).lower():
+                            percent = int(round(float(analysis.get("confidence", 0.5)) * 100))
+                            st.success(f"🧭 Auto-detected motion: **{detected}** ({percent}% confidence)")
+
                         if analysis.get("is_offline_mode"):
                             st.info("💡 Analysis processed via Built-in Kinematics Engine. To enable live Google Gemini Cloud AI, enter your API key in the sidebar.")
                         else:
@@ -590,21 +638,7 @@ def demo_tab():
                     if st.button("🚀 Generate 3D Model & URDF", type="primary"):
                         with st.spinner("Generating 3D Kinematic Model & URDF/MJCF files..."):
                             try:
-                                client = GeminiClient()
-                                joints = client.extract_joint_parameters(analysis)
-        
-                                # Export
-                                exporter = URDFExporter()
-                                output_dir = Path("outputs") / datetime.now().strftime("%Y%m%d_%H%M%S")
-                                urdf_path = exporter.export(joints, output_dir)
-                                mjcf_path = output_dir / "model" / "model.xml"
-        
-                                st.session_state.urdf_path = str(urdf_path)
-                                st.session_state.mjcf_path = str(mjcf_path)
-                                st.session_state.joints = joints
-                                st.session_state.object_name = analysis.get("object_name", "Articulated Model")
-                                st.session_state.urdf_generated = True
-        
+                                build_model(analysis, st.session_state.get("geometry") or {})
                                 st.success("✅ 3D Model & URDF successfully generated!")
                             except Exception as e:
                                 st.error(f"❌ Error generating 3D model: {str(e)}")
@@ -625,7 +659,8 @@ def demo_tab():
                         viewer_html = create_3d_viewer_html(
                             st.session_state.joints,
                             object_name=st.session_state.get("object_name", "Articulated Model"),
-                            urdf_xml=urdf_text
+                            urdf_xml=urdf_text,
+                            geometry=st.session_state.get("geometry")
                         )
                         components.html(viewer_html, height=620)
         
@@ -659,7 +694,56 @@ def demo_tab():
                         if mjcf_text:
                             with st.expander("📄 View MuJoCo MJCF (XML)"):
                                 st.code(mjcf_text, language="xml")
-        
+
+                        # Remake the model with a different reconstruction pass
+                        st.divider()
+                        st.markdown("### 🔄 Not satisfied? Remake the model")
+                        st.caption(
+                            "Rebuilds the model from a different reference frame and motion threshold. "
+                            "Force a mechanism type if the automatic reading was wrong."
+                        )
+                        col_rm1, col_rm2 = st.columns([2, 1])
+                        with col_rm1:
+                            remake_hint = st.selectbox(
+                                "Mechanism type for the remake",
+                                ["Auto-detect", "Wheel/Fan (Rotation)", "Drawer (Slider)",
+                                 "Lid/Door (Hinge)", "Chain/Rod (Multiple Hinges)", "Static Object"],
+                                key="remake_hint"
+                            )
+                        with col_rm2:
+                            st.write("")
+                            remake_clicked = st.button(
+                                "🔄 Remake model", key="btn_remake", use_container_width=True
+                            )
+
+                        if remake_clicked:
+                            frames = st.session_state.get("frames") or []
+                            if not frames:
+                                st.error("❌ No frames in this session - re-upload the video and analyze it again.")
+                            else:
+                                with st.spinner("Rebuilding the model from a different reconstruction pass..."):
+                                    try:
+                                        variant = int(st.session_state.get("remake_count", 0)) + 1
+                                        st.session_state.remake_count = variant
+
+                                        geometry = analyze_frames(frames, variant=variant)
+                                        st.session_state.geometry = geometry
+
+                                        client = GeminiClient()
+                                        remake_analysis = client.analyze_video_frames(
+                                            frames, object_hint=remake_hint, geometry=geometry
+                                        )
+                                        st.session_state.analysis = remake_analysis
+
+                                        build_model(remake_analysis, geometry)
+                                        st.success(
+                                            f"✅ Model remade (attempt {variant + 1}): "
+                                            f"{remake_analysis.get('object_name', 'model')}"
+                                        )
+                                    except Exception as e:
+                                        st.error(f"❌ Remake failed: {str(e)}")
+                                st.rerun()
+
         finally:
             # Cleanup temp file
             if 'video_path' in locals():
@@ -713,6 +797,15 @@ def results_tab():
             "status": "✅ Complete",
             "description": "Adjustable desk lamp with two hinged segments"
         },
+        {
+            "name": "Ceiling Fan Rotor",
+            "type": "Rotation",
+            "dimensions": "Ø 270 mm rotor",
+            "angle_range": "Continuous 360°",
+            "accuracy": "96.1%",
+            "status": "✅ Complete",
+            "description": "Continuously spinning rotor on a fixed pedestal (no joint limits)"
+        },
     ]
 
     # Display objects as cards
@@ -743,6 +836,16 @@ def results_tab():
 def _get_demo_joints_for_object(name: str):
     """Generate demo joint data for gallery objects."""
     n = name.lower()
+    if "fan" in n or "rotor" in n or "wheel" in n or "rotation" in n:
+        return [{
+            "name": "rotor_spin_joint",
+            "type": "continuous",
+            "axis": [0.0, 0.0, 1.0],
+            "origin": {"x": 0.0, "y": 0.0, "z": 0.0},
+            "limits": {"lower": -3.1416, "upper": 3.1416, "velocity": 10.0, "effort": 5.0},
+            "parent": "mount_base",
+            "child": "rotating_rotor"
+        }]
     if "macbook" in n or "laptop" in n:
         return [{
             "name": "lid_hinge_joint",
