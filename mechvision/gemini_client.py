@@ -22,10 +22,20 @@ class GeminiClient:
 
     def __init__(self, api_key: Optional[str] = None):
         if api_key is None:
-            api_key = os.getenv("GOOGLE_API_KEY")
+            # Check Streamlit secrets first (for cloud deployment)
+            try:
+                import streamlit as st
+                if "GOOGLE_API_KEY" in st.secrets:
+                    api_key = st.secrets["GOOGLE_API_KEY"]
+            except Exception:
+                pass
+
+            # Fall back to environment variable
+            if not api_key:
+                api_key = os.getenv("GOOGLE_API_KEY")
 
         if not api_key:
-            raise ValueError("GOOGLE_API_KEY not found. Set it in .env file.")
+            raise ValueError("GOOGLE_API_KEY not found. Set it in .env file or Streamlit Secrets.")
 
         genai.configure(api_key=api_key)
         self.model = genai.GenerativeModel("gemini-3.8-flash")
