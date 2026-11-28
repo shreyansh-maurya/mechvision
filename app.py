@@ -4,7 +4,8 @@ A showcase app for generating URDF models from object videos
 Powered by Google Gemini AI
 """
 
-import streamlit as st from simulation.streamlit_tab import render_simulation_tab
+import streamlit as st
+from simulation.streamlit_tab import render_simulation_tab
 import streamlit.components.v1 as components
 import os
 import cv2
